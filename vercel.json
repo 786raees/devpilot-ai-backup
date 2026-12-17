@@ -1,0 +1,29 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "framework": "vite",
+  "installCommand": "npm --prefix backend ci && npm --prefix frontend ci",
+  "buildCommand": "npm --prefix frontend run build",
+  "outputDirectory": "frontend/dist",
+  "functions": {
+    "api/index.js": {
+      "maxDuration": 300,
+      "includeFiles": [
+        "backend/src/services/frontendBuildabilityWorker.js",
+        "backend/src/services/frontendBuildabilityService.js",
+        "backend/src/generation/validators/pathValidator.js",
+        "backend/src/generation/validators/frontendDependencyValidator.js",
+        "backend/src/generation/validators/cssSyntaxValidator.js"
+      ]
+    }
+  },
+  "rewrites": [
+    {
+      "source": "/api/(.*)",
+      "destination": "/api"
+    },
+    {
+      "source": "/((?!api(?:/|$)).*)",
+      "destination": "/index.html"
+    }
+  ]
+}

@@ -1,0 +1,48 @@
+.blink {
+  animation: blink 1.15s step-end infinite;
+}
+
+.previewTextReveal {
+  animation: previewReveal 0.55s cubic-bezier(0.16, 1, 0.3, 1) 0.38s both;
+}
+
+.previewStatusReveal {
+  animation: previewReveal 0.55s cubic-bezier(0.16, 1, 0.3, 1) 0.56s both;
+}
+
+.previewCursorReady {
+  animation: blink 1.15s step-end 0.9s infinite;
+}
+
+@keyframes blink {
+  0%,
+  45% {
+    opacity: 1;
+  }
+
+  50%,
+  100% {
+    opacity: 0;
+  }
+}
+
+@keyframes previewReveal {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .blink,
+  .previewCursorReady,
+  .previewTextReveal,
+  .previewStatusReveal {
+    animation: none;
+  }
+}

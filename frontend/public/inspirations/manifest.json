@@ -1,0 +1,966 @@
+{
+  "root": "/inspirations",
+  "count": 20,
+  "skipped": [],
+  "inspirations": [
+    {
+      "id": "Agency Inspiration-1",
+      "folder": "Agency Inspiration-1",
+      "title": "Creative Agency",
+      "category": "Agency",
+      "type": "Website",
+      "style": "Creative",
+      "tags": [
+        "agency"
+      ],
+      "description": "Website inspiration assets from the Agency Inspiration-1 folder.",
+      "designDirection": "Use the layout, imagery, spacing, color, and section rhythm shown in this asset set.",
+      "thumbnail": "/inspirations/Agency%20Inspiration-1/Slice%202.png",
+      "galleryPreview": "/inspirations/Agency%20Inspiration-1/Slice%202.png",
+      "originalGalleryPreview": "/inspirations/Agency%20Inspiration-1/Slice%202.png",
+      "fullPage": "/inspirations/Agency%20Inspiration-1/Slice%201.png",
+      "images": [
+        {
+          "src": "/inspirations/Agency%20Inspiration-1/Slice%201.png",
+          "label": "Slice 1",
+          "width": 2764,
+          "height": 1502
+        },
+        {
+          "src": "/inspirations/Agency%20Inspiration-1/Slice%202.png",
+          "label": "Slice 2",
+          "width": 2540,
+          "height": 1324
+        },
+        {
+          "src": "/inspirations/Agency%20Inspiration-1/Slice%203.png",
+          "label": "Slice 3",
+          "width": 2464,
+          "height": 1066
+        },
+        {
+          "src": "/inspirations/Agency%20Inspiration-1/Slice%204.png",
+          "label": "Slice 4",
+          "width": 2736,
+          "height": 694
+        }
+      ]
+    },
+    {
+      "id": "Agency Inspiration-2",
+      "folder": "Agency Inspiration-2",
+      "title": "Creative Agency",
+      "category": "Agency",
+      "type": "Website",
+      "style": "Creative",
+      "tags": [
+        "agency"
+      ],
+      "description": "Website inspiration assets from the Agency Inspiration-2 folder.",
+      "designDirection": "Use the layout, imagery, spacing, color, and section rhythm shown in this asset set.",
+      "thumbnail": "/inspirations/Agency%20Inspiration-2/Slice%203.png",
+      "galleryPreview": "/inspirations/Agency%20Inspiration-2/Slice%203.png",
+      "originalGalleryPreview": "/inspirations/Agency%20Inspiration-2/Slice%203.png",
+      "fullPage": "/inspirations/Agency%20Inspiration-2/Slice%201.png",
+      "images": [
+        {
+          "src": "/inspirations/Agency%20Inspiration-2/Slice%201.png",
+          "label": "Slice 1",
+          "width": 2692,
+          "height": 1482
+        },
+        {
+          "src": "/inspirations/Agency%20Inspiration-2/Slice%203.png",
+          "label": "Slice 3",
+          "width": 2688,
+          "height": 1256
+        },
+        {
+          "src": "/inspirations/Agency%20Inspiration-2/Slice%202.png",
+          "label": "Slice 2",
+          "width": 2718,
+          "height": 1250
+        },
+        {
+          "src": "/inspirations/Agency%20Inspiration-2/Slice%204.png",
+          "label": "Slice 4",
+          "width": 2880,
+          "height": 1216
+        }
+      ]
+    },
+    {
+      "id": "Fitness Inspiration-1",
+      "folder": "Fitness Inspiration-1",
+      "title": "Fitness Website",
+      "category": "Fitness",
+      "type": "Website",
+      "style": "Clean",
+      "tags": [
+        "fitness",
+        "trainer",
+        "nutrition"
+      ],
+      "description": "Website inspiration assets from the Fitness Inspiration-1 folder.",
+      "designDirection": "Use the layout, imagery, spacing, color, and section rhythm shown in this asset set.",
+      "thumbnail": "/inspirations/Fitness%20Inspiration-1/4.png",
+      "galleryPreview": "/inspirations/Fitness%20Inspiration-1/4.png",
+      "originalGalleryPreview": "/inspirations/Fitness%20Inspiration-1/4.png",
+      "fullPage": "/inspirations/Fitness%20Inspiration-1/1.png",
+      "images": [
+        {
+          "src": "/inspirations/Fitness%20Inspiration-1/1.png",
+          "label": "1",
+          "width": 1866,
+          "height": 1182
+        },
+        {
+          "src": "/inspirations/Fitness%20Inspiration-1/4.png",
+          "label": "4",
+          "width": 1820,
+          "height": 648
+        },
+        {
+          "src": "/inspirations/Fitness%20Inspiration-1/2.png",
+          "label": "2",
+          "width": 652,
+          "height": 954
+        },
+        {
+          "src": "/inspirations/Fitness%20Inspiration-1/3.png",
+          "label": "3",
+          "width": 654,
+          "height": 922
+        }
+      ]
+    },
+    {
+      "id": "Fitness Inspiration-2",
+      "folder": "Fitness Inspiration-2",
+      "title": "Fitness Website",
+      "category": "Fitness",
+      "type": "Website",
+      "style": "Clean",
+      "tags": [
+        "fitness",
+        "workout"
+      ],
+      "description": "Website inspiration assets from the Fitness Inspiration-2 folder.",
+      "designDirection": "Use the layout, imagery, spacing, color, and section rhythm shown in this asset set.",
+      "thumbnail": "/inspirations/Fitness%20Inspiration-2/Slice%203.png",
+      "galleryPreview": "/inspirations/Fitness%20Inspiration-2/Slice%203.png",
+      "originalGalleryPreview": "/inspirations/Fitness%20Inspiration-2/Slice%203.png",
+      "fullPage": "/inspirations/Fitness%20Inspiration-2/Slice%202.png",
+      "images": [
+        {
+          "src": "/inspirations/Fitness%20Inspiration-2/Slice%202.png",
+          "label": "Slice 2",
+          "width": 2590,
+          "height": 2452
+        },
+        {
+          "src": "/inspirations/Fitness%20Inspiration-2/Slice%203.png",
+          "label": "Slice 3",
+          "width": 2722,
+          "height": 1748
+        },
+        {
+          "src": "/inspirations/Fitness%20Inspiration-2/main.png",
+          "label": "Main",
+          "width": 2738,
+          "height": 1544
+        },
+        {
+          "src": "/inspirations/Fitness%20Inspiration-2/Slice%204.png",
+          "label": "Slice 4",
+          "width": 2746,
+          "height": 1214
+        }
+      ]
+    },
+    {
+      "id": "inspirations-01",
+      "folder": "inspirations-01",
+      "title": "Pet Ecommerce",
+      "category": "Ecommerce",
+      "type": "Website",
+      "style": "Friendly",
+      "tags": [
+        "pets",
+        "shop",
+        "friendly"
+      ],
+      "description": "Website inspiration assets from the inspirations-01 folder.",
+      "designDirection": "Use the layout, imagery, spacing, color, and section rhythm shown in this asset set.",
+      "thumbnail": "/inspirations/inspirations-01/optimized/thumbnail.jpg",
+      "galleryPreview": "/inspirations/inspirations-01/optimized/thumbnail.jpg",
+      "originalGalleryPreview": "/inspirations/inspirations-01/optimized/pet%20cover.jpg",
+      "fullPage": "/inspirations/inspirations-01/optimized/pet%20homepage.jpg",
+      "images": [
+        {
+          "src": "/inspirations/inspirations-01/optimized/pet%20homepage.jpg",
+          "label": "Pet Homepage",
+          "width": 1800,
+          "height": 6105
+        },
+        {
+          "src": "/inspirations/inspirations-01/optimized/pet%20cover.jpg",
+          "label": "Pet Cover",
+          "width": 1800,
+          "height": 871
+        },
+        {
+          "src": "/inspirations/inspirations-01/optimized/footer.jpg",
+          "label": "Footer",
+          "width": 1800,
+          "height": 1028
+        },
+        {
+          "src": "/inspirations/inspirations-01/optimized/pet%20feature.jpg",
+          "label": "Pet Feature",
+          "width": 1800,
+          "height": 1210
+        },
+        {
+          "src": "/inspirations/inspirations-01/optimized/pet%20products.jpg",
+          "label": "Pet Products",
+          "width": 1800,
+          "height": 1269
+        }
+      ]
+    },
+    {
+      "id": "inspirations-02",
+      "folder": "inspirations-02",
+      "title": "AI SaaS",
+      "category": "SaaS",
+      "type": "Website",
+      "style": "Dark",
+      "tags": [
+        "ai",
+        "automation",
+        "saas"
+      ],
+      "description": "Website inspiration assets from the inspirations-02 folder.",
+      "designDirection": "Use the layout, imagery, spacing, color, and section rhythm shown in this asset set.",
+      "thumbnail": "/inspirations/inspirations-02/optimized/thumbnail.jpg",
+      "galleryPreview": "/inspirations/inspirations-02/optimized/thumbnail.jpg",
+      "originalGalleryPreview": "/inspirations/inspirations-02/optimized/Cover-image.jpg",
+      "fullPage": "/inspirations/inspirations-02/optimized/AI%20Landing%20Page%201.jpg",
+      "images": [
+        {
+          "src": "/inspirations/inspirations-02/optimized/AI%20Landing%20Page%201.jpg",
+          "label": "AI Landing Page 1",
+          "width": 1800,
+          "height": 7012
+        },
+        {
+          "src": "/inspirations/inspirations-02/optimized/Cover-image.jpg",
+          "label": "Cover Image",
+          "width": 1800,
+          "height": 1230
+        },
+        {
+          "src": "/inspirations/inspirations-02/optimized/Footer-image.jpg",
+          "label": "Footer Image",
+          "width": 1800,
+          "height": 1174
+        },
+        {
+          "src": "/inspirations/inspirations-02/optimized/pricing-Ai.jpg",
+          "label": "Pricing Ai",
+          "width": 1800,
+          "height": 1442
+        },
+        {
+          "src": "/inspirations/inspirations-02/optimized/question-image.jpg",
+          "label": "Question Image",
+          "width": 1800,
+          "height": 1315
+        }
+      ]
+    },
+    {
+      "id": "inspirations-03",
+      "folder": "inspirations-03",
+      "title": "Data SaaS",
+      "category": "SaaS",
+      "type": "Website",
+      "style": "Minimal",
+      "tags": [
+        "data",
+        "ai",
+        "business"
+      ],
+      "description": "Website inspiration assets from the inspirations-03 folder.",
+      "designDirection": "Use the layout, imagery, spacing, color, and section rhythm shown in this asset set.",
+      "thumbnail": "/inspirations/inspirations-03/optimized/thumbnail.jpg",
+      "galleryPreview": "/inspirations/inspirations-03/optimized/thumbnail.jpg",
+      "originalGalleryPreview": "/inspirations/inspirations-03/optimized/Cover-image.jpg",
+      "fullPage": "/inspirations/inspirations-03/optimized/full-page.jpg",
+      "images": [
+        {
+          "src": "/inspirations/inspirations-03/optimized/full-page.jpg",
+          "label": "Full Page",
+          "width": 1800,
+          "height": 6796
+        },
+        {
+          "src": "/inspirations/inspirations-03/optimized/Cover-image.jpg",
+          "label": "Cover Image",
+          "width": 1800,
+          "height": 1306
+        },
+        {
+          "src": "/inspirations/inspirations-03/optimized/Blog%20section.jpg",
+          "label": "Blog Section",
+          "width": 1800,
+          "height": 1006
+        },
+        {
+          "src": "/inspirations/inspirations-03/optimized/Feature-section.jpg",
+          "label": "Feature Section",
+          "width": 1800,
+          "height": 1186
+        },
+        {
+          "src": "/inspirations/inspirations-03/optimized/Nav-bar.jpg",
+          "label": "Nav Bar",
+          "width": 1800,
+          "height": 680
+        }
+      ]
+    },
+    {
+      "id": "inspirations-04",
+      "folder": "inspirations-04",
+      "title": "Productivity SaaS",
+      "category": "SaaS",
+      "type": "Website",
+      "style": "Bold",
+      "tags": [
+        "productivity",
+        "dashboard",
+        "tasks"
+      ],
+      "description": "Website inspiration assets from the inspirations-04 folder.",
+      "designDirection": "Use the layout, imagery, spacing, color, and section rhythm shown in this asset set.",
+      "thumbnail": "/inspirations/inspirations-04/optimized/thumbnail.jpg",
+      "galleryPreview": "/inspirations/inspirations-04/optimized/thumbnail.jpg",
+      "originalGalleryPreview": "/inspirations/inspirations-04/optimized/Cover-image.jpg",
+      "fullPage": "/inspirations/inspirations-04/optimized/Productivty-landing.jpg",
+      "images": [
+        {
+          "src": "/inspirations/inspirations-04/optimized/Productivty-landing.jpg",
+          "label": "Productivty Landing",
+          "width": 1800,
+          "height": 8791
+        },
+        {
+          "src": "/inspirations/inspirations-04/optimized/Cover-image.jpg",
+          "label": "Cover Image",
+          "width": 1800,
+          "height": 1442
+        },
+        {
+          "src": "/inspirations/inspirations-04/optimized/feature-image.jpg",
+          "label": "Feature Image",
+          "width": 1800,
+          "height": 1332
+        },
+        {
+          "src": "/inspirations/inspirations-04/optimized/footer.jpg",
+          "label": "Footer",
+          "width": 1800,
+          "height": 1425
+        },
+        {
+          "src": "/inspirations/inspirations-04/optimized/section2.jpg",
+          "label": "Section2",
+          "width": 1800,
+          "height": 1434
+        }
+      ]
+    },
+    {
+      "id": "inspirations-05",
+      "folder": "inspirations-05",
+      "title": "Finance SaaS",
+      "category": "SaaS",
+      "type": "Website",
+      "style": "Playful",
+      "tags": [
+        "finance",
+        "expenses",
+        "saas"
+      ],
+      "description": "Website inspiration assets from the inspirations-05 folder.",
+      "designDirection": "Use the layout, imagery, spacing, color, and section rhythm shown in this asset set.",
+      "thumbnail": "/inspirations/inspirations-05/optimized/thumbnail.jpg",
+      "galleryPreview": "/inspirations/inspirations-05/optimized/thumbnail.jpg",
+      "originalGalleryPreview": "/inspirations/inspirations-05/optimized/cover-image.jpg",
+      "fullPage": "/inspirations/inspirations-05/optimized/xpense%20landing.jpg",
+      "images": [
+        {
+          "src": "/inspirations/inspirations-05/optimized/xpense%20landing.jpg",
+          "label": "Xpense Landing",
+          "width": 1592,
+          "height": 9000
+        },
+        {
+          "src": "/inspirations/inspirations-05/optimized/cover-image.jpg",
+          "label": "Cover Image",
+          "width": 1800,
+          "height": 1125
+        },
+        {
+          "src": "/inspirations/inspirations-05/optimized/Feature-1.jpg",
+          "label": "Feature 1",
+          "width": 1800,
+          "height": 994
+        },
+        {
+          "src": "/inspirations/inspirations-05/optimized/Footer-image.jpg",
+          "label": "Footer Image",
+          "width": 1800,
+          "height": 1584
+        },
+        {
+          "src": "/inspirations/inspirations-05/optimized/pricing-part.jpg",
+          "label": "Pricing Part",
+          "width": 1800,
+          "height": 1125
+        }
+      ]
+    },
+    {
+      "id": "inspirations-06",
+      "folder": "inspirations-06",
+      "title": "Analytics Dashboard",
+      "category": "Business",
+      "type": "Website",
+      "style": "Minimal",
+      "tags": [
+        "analytics",
+        "dashboard",
+        "business"
+      ],
+      "description": "Website inspiration assets from the inspirations-06 folder.",
+      "designDirection": "Use the layout, imagery, spacing, color, and section rhythm shown in this asset set.",
+      "thumbnail": "/inspirations/inspirations-06/optimized/thumbnail.jpg",
+      "galleryPreview": "/inspirations/inspirations-06/optimized/thumbnail.jpg",
+      "originalGalleryPreview": "/inspirations/inspirations-06/optimized/Cover-image.jpg",
+      "fullPage": "/inspirations/inspirations-06/optimized/power-data-full.jpg",
+      "images": [
+        {
+          "src": "/inspirations/inspirations-06/optimized/power-data-full.jpg",
+          "label": "Power Data Full",
+          "width": 1800,
+          "height": 8578
+        },
+        {
+          "src": "/inspirations/inspirations-06/optimized/Cover-image.jpg",
+          "label": "Cover Image",
+          "width": 1800,
+          "height": 2104
+        },
+        {
+          "src": "/inspirations/inspirations-06/optimized/Faqs.jpg",
+          "label": "Faqs",
+          "width": 1800,
+          "height": 1534
+        },
+        {
+          "src": "/inspirations/inspirations-06/optimized/Feature-section.jpg",
+          "label": "Feature Section",
+          "width": 1800,
+          "height": 1559
+        },
+        {
+          "src": "/inspirations/inspirations-06/optimized/Footer-section.jpg",
+          "label": "Footer Section",
+          "width": 1800,
+          "height": 555
+        },
+        {
+          "src": "/inspirations/inspirations-06/optimized/Pricing-page.jpg",
+          "label": "Pricing Page",
+          "width": 1800,
+          "height": 1408
+        }
+      ]
+    },
+    {
+      "id": "Inspirations-07",
+      "folder": "Inspirations-07",
+      "title": "Furniture Ecommerce",
+      "category": "Ecommerce",
+      "type": "Website",
+      "style": "Minimal",
+      "tags": [
+        "furniture",
+        "shop",
+        "home"
+      ],
+      "description": "Website inspiration assets from the Inspirations-07 folder.",
+      "designDirection": "Use the layout, imagery, spacing, color, and section rhythm shown in this asset set.",
+      "thumbnail": "/inspirations/Inspirations-07/optimized/thumbnail.jpg",
+      "galleryPreview": "/inspirations/Inspirations-07/optimized/thumbnail.jpg",
+      "originalGalleryPreview": "/inspirations/Inspirations-07/optimized/Cover'.jpg",
+      "fullPage": "/inspirations/Inspirations-07/optimized/Home.jpg",
+      "images": [
+        {
+          "src": "/inspirations/Inspirations-07/optimized/Home.jpg",
+          "label": "Home",
+          "width": 1800,
+          "height": 6044
+        },
+        {
+          "src": "/inspirations/Inspirations-07/optimized/Cover'.jpg",
+          "label": "Cover'",
+          "width": 1800,
+          "height": 1086
+        },
+        {
+          "src": "/inspirations/Inspirations-07/optimized/Features.jpg",
+          "label": "Features",
+          "width": 1800,
+          "height": 1388
+        },
+        {
+          "src": "/inspirations/Inspirations-07/optimized/product%20page.jpg",
+          "label": "Product Page",
+          "width": 1800,
+          "height": 1303
+        },
+        {
+          "src": "/inspirations/Inspirations-07/optimized/products%20section.jpg",
+          "label": "Products Section",
+          "width": 1800,
+          "height": 1353
+        }
+      ]
+    },
+    {
+      "id": "inspirations-08",
+      "folder": "inspirations-08",
+      "title": "Portfolio Website",
+      "category": "Portfolio",
+      "type": "Website",
+      "style": "Creative",
+      "tags": [
+        "portfolio"
+      ],
+      "description": "Website inspiration assets from the inspirations-08 folder.",
+      "designDirection": "Use the layout, imagery, spacing, color, and section rhythm shown in this asset set.",
+      "thumbnail": "/inspirations/inspirations-08/optimized/thumbnail.jpg",
+      "galleryPreview": "/inspirations/inspirations-08/optimized/thumbnail.jpg",
+      "originalGalleryPreview": "/inspirations/inspirations-08/optimized/Cover-iamge.jpg",
+      "fullPage": "/inspirations/inspirations-08/optimized/Porfolio%20home.jpg",
+      "images": [
+        {
+          "src": "/inspirations/inspirations-08/optimized/Porfolio%20home.jpg",
+          "label": "Porfolio Home",
+          "width": 1652,
+          "height": 9000
+        },
+        {
+          "src": "/inspirations/inspirations-08/optimized/Cover-iamge.jpg",
+          "label": "Cover Iamge",
+          "width": 1800,
+          "height": 1227
+        },
+        {
+          "src": "/inspirations/inspirations-08/optimized/features-section3.jpg",
+          "label": "Features Section3",
+          "width": 1800,
+          "height": 1418
+        },
+        {
+          "src": "/inspirations/inspirations-08/optimized/Features.jpg",
+          "label": "Features",
+          "width": 1800,
+          "height": 1087
+        },
+        {
+          "src": "/inspirations/inspirations-08/optimized/footer.jpg",
+          "label": "Footer",
+          "width": 1800,
+          "height": 1656
+        }
+      ]
+    },
+    {
+      "id": "inspirations-09",
+      "folder": "inspirations-09",
+      "title": "UI/UX Portfolio",
+      "category": "Portfolio",
+      "type": "Website",
+      "style": "Creative",
+      "tags": [
+        "portfolio",
+        "design"
+      ],
+      "description": "Website inspiration assets from the inspirations-09 folder.",
+      "designDirection": "Use the layout, imagery, spacing, color, and section rhythm shown in this asset set.",
+      "thumbnail": "/inspirations/inspirations-09/optimized/thumbnail.jpg",
+      "galleryPreview": "/inspirations/inspirations-09/optimized/thumbnail.jpg",
+      "originalGalleryPreview": "/inspirations/inspirations-09/optimized/Cover-image.jpg",
+      "fullPage": "/inspirations/inspirations-09/optimized/Sj%20portfolio.jpg",
+      "images": [
+        {
+          "src": "/inspirations/inspirations-09/optimized/Sj%20portfolio.jpg",
+          "label": "Sj Portfolio",
+          "width": 1800,
+          "height": 6707
+        },
+        {
+          "src": "/inspirations/inspirations-09/optimized/Cover-image.jpg",
+          "label": "Cover Image",
+          "width": 1800,
+          "height": 1350
+        },
+        {
+          "src": "/inspirations/inspirations-09/optimized/design.jpg",
+          "label": "Design",
+          "width": 1800,
+          "height": 912
+        },
+        {
+          "src": "/inspirations/inspirations-09/optimized/feature-section.jpg",
+          "label": "Feature Section",
+          "width": 1800,
+          "height": 1276
+        },
+        {
+          "src": "/inspirations/inspirations-09/optimized/skills.jpg",
+          "label": "Skills",
+          "width": 1800,
+          "height": 1159
+        }
+      ]
+    },
+    {
+      "id": "inspirations-10",
+      "folder": "inspirations-10",
+      "title": "UI/UX Portfolio",
+      "category": "Portfolio",
+      "type": "Website",
+      "style": "Creative",
+      "tags": [
+        "portfolio",
+        "design"
+      ],
+      "description": "Website inspiration assets from the inspirations-10 folder.",
+      "designDirection": "Use the layout, imagery, spacing, color, and section rhythm shown in this asset set.",
+      "thumbnail": "/inspirations/inspirations-10/optimized/thumbnail.jpg",
+      "galleryPreview": "/inspirations/inspirations-10/optimized/thumbnail.jpg",
+      "originalGalleryPreview": "/inspirations/inspirations-10/optimized/Cover-image%201.jpg",
+      "fullPage": "/inspirations/inspirations-10/optimized/Landing%20Page.jpg",
+      "images": [
+        {
+          "src": "/inspirations/inspirations-10/optimized/Landing%20Page.jpg",
+          "label": "Landing Page",
+          "width": 1800,
+          "height": 5250
+        },
+        {
+          "src": "/inspirations/inspirations-10/optimized/Cover-image%201.jpg",
+          "label": "Cover Image 1",
+          "width": 1800,
+          "height": 939
+        },
+        {
+          "src": "/inspirations/inspirations-10/optimized/About%20me.jpg",
+          "label": "About Me",
+          "width": 1800,
+          "height": 776
+        },
+        {
+          "src": "/inspirations/inspirations-10/optimized/My%20projects.jpg",
+          "label": "My Projects",
+          "width": 1800,
+          "height": 1126
+        },
+        {
+          "src": "/inspirations/inspirations-10/optimized/Services-port.jpg",
+          "label": "Services Port",
+          "width": 1800,
+          "height": 735
+        }
+      ]
+    },
+    {
+      "id": "inspirations-11",
+      "folder": "inspirations-11",
+      "title": "UI/UX Portfolio",
+      "category": "Portfolio",
+      "type": "Website",
+      "style": "Creative",
+      "tags": [
+        "portfolio",
+        "design"
+      ],
+      "description": "Website inspiration assets from the inspirations-11 folder.",
+      "designDirection": "Use the layout, imagery, spacing, color, and section rhythm shown in this asset set.",
+      "thumbnail": "/inspirations/inspirations-11/optimized/thumbnail.jpg",
+      "galleryPreview": "/inspirations/inspirations-11/optimized/thumbnail.jpg",
+      "originalGalleryPreview": "/inspirations/inspirations-11/optimized/Cover-image.jpg",
+      "fullPage": "/inspirations/inspirations-11/optimized/full%20landing.jpg",
+      "images": [
+        {
+          "src": "/inspirations/inspirations-11/optimized/full%20landing.jpg",
+          "label": "Full Landing",
+          "width": 1800,
+          "height": 8071
+        },
+        {
+          "src": "/inspirations/inspirations-11/optimized/Cover-image.jpg",
+          "label": "Cover Image",
+          "width": 1800,
+          "height": 1297
+        },
+        {
+          "src": "/inspirations/inspirations-11/optimized/Contact%20Us.jpg",
+          "label": "Contact Us",
+          "width": 1800,
+          "height": 1506
+        },
+        {
+          "src": "/inspirations/inspirations-11/optimized/porfolio-section.jpg",
+          "label": "Porfolio Section",
+          "width": 1800,
+          "height": 1560
+        },
+        {
+          "src": "/inspirations/inspirations-11/optimized/Services.jpg",
+          "label": "Services",
+          "width": 1800,
+          "height": 1256
+        }
+      ]
+    },
+    {
+      "id": "Portfoilo Inspiration-1",
+      "folder": "Portfoilo Inspiration-1",
+      "title": "UI/UX Portfolio",
+      "category": "Portfolio",
+      "type": "Website",
+      "style": "Creative",
+      "tags": [
+        "portfolio",
+        "design"
+      ],
+      "description": "Website inspiration assets from the Portfoilo Inspiration-1 folder.",
+      "designDirection": "Use the layout, imagery, spacing, color, and section rhythm shown in this asset set.",
+      "thumbnail": "/inspirations/Portfoilo%20Inspiration-1/2.png",
+      "galleryPreview": "/inspirations/Portfoilo%20Inspiration-1/2.png",
+      "originalGalleryPreview": "/inspirations/Portfoilo%20Inspiration-1/2.png",
+      "fullPage": "/inspirations/Portfoilo%20Inspiration-1/1.png",
+      "images": [
+        {
+          "src": "/inspirations/Portfoilo%20Inspiration-1/1.png",
+          "label": "1",
+          "width": 2880,
+          "height": 2858
+        },
+        {
+          "src": "/inspirations/Portfoilo%20Inspiration-1/2.png",
+          "label": "2",
+          "width": 2578,
+          "height": 1880
+        },
+        {
+          "src": "/inspirations/Portfoilo%20Inspiration-1/3.png",
+          "label": "3",
+          "width": 2662,
+          "height": 1284
+        },
+        {
+          "src": "/inspirations/Portfoilo%20Inspiration-1/4.png",
+          "label": "4",
+          "width": 2200,
+          "height": 1426
+        }
+      ]
+    },
+    {
+      "id": "Portfolio Inspiration-2",
+      "folder": "Portfolio Inspiration-2",
+      "title": "Portfolio Website",
+      "category": "Portfolio",
+      "type": "Website",
+      "style": "Creative",
+      "tags": [
+        "portfolio"
+      ],
+      "description": "Website inspiration assets from the Portfolio Inspiration-2 folder.",
+      "designDirection": "Use the layout, imagery, spacing, color, and section rhythm shown in this asset set.",
+      "thumbnail": "/inspirations/Portfolio%20Inspiration-2/2.png",
+      "galleryPreview": "/inspirations/Portfolio%20Inspiration-2/2.png",
+      "originalGalleryPreview": "/inspirations/Portfolio%20Inspiration-2/2.png",
+      "fullPage": "/inspirations/Portfolio%20Inspiration-2/4.png",
+      "images": [
+        {
+          "src": "/inspirations/Portfolio%20Inspiration-2/4.png",
+          "label": "4",
+          "width": 2654,
+          "height": 2458
+        },
+        {
+          "src": "/inspirations/Portfolio%20Inspiration-2/2.png",
+          "label": "2",
+          "width": 3694,
+          "height": 2188
+        },
+        {
+          "src": "/inspirations/Portfolio%20Inspiration-2/1.png",
+          "label": "1",
+          "width": 3702,
+          "height": 2072
+        },
+        {
+          "src": "/inspirations/Portfolio%20Inspiration-2/3.png",
+          "label": "3",
+          "width": 3682,
+          "height": 1524
+        }
+      ]
+    },
+    {
+      "id": "Travel Inspiration-1",
+      "folder": "Travel Inspiration-1",
+      "title": "Travel Website",
+      "category": "Travel",
+      "type": "Website",
+      "style": "Editorial",
+      "tags": [
+        "travel"
+      ],
+      "description": "Website inspiration assets from the Travel Inspiration-1 folder.",
+      "designDirection": "Use the layout, imagery, spacing, color, and section rhythm shown in this asset set.",
+      "thumbnail": "/inspirations/Travel%20Inspiration-1/Slice%202.png",
+      "galleryPreview": "/inspirations/Travel%20Inspiration-1/Slice%202.png",
+      "originalGalleryPreview": "/inspirations/Travel%20Inspiration-1/Slice%202.png",
+      "fullPage": "/inspirations/Travel%20Inspiration-1/Slice%201.png",
+      "images": [
+        {
+          "src": "/inspirations/Travel%20Inspiration-1/Slice%201.png",
+          "label": "Slice 1",
+          "width": 2608,
+          "height": 1854
+        },
+        {
+          "src": "/inspirations/Travel%20Inspiration-1/Slice%202.png",
+          "label": "Slice 2",
+          "width": 2632,
+          "height": 1756
+        },
+        {
+          "src": "/inspirations/Travel%20Inspiration-1/Slice%203.png",
+          "label": "Slice 3",
+          "width": 2622,
+          "height": 1734
+        },
+        {
+          "src": "/inspirations/Travel%20Inspiration-1/Slice%204.png",
+          "label": "Slice 4",
+          "width": 2614,
+          "height": 1562
+        }
+      ]
+    },
+    {
+      "id": "Travel Inspiration-2",
+      "folder": "Travel Inspiration-2",
+      "title": "Travel Website",
+      "category": "Travel",
+      "type": "Website",
+      "style": "Editorial",
+      "tags": [
+        "travel"
+      ],
+      "description": "Website inspiration assets from the Travel Inspiration-2 folder.",
+      "designDirection": "Use the layout, imagery, spacing, color, and section rhythm shown in this asset set.",
+      "thumbnail": "/inspirations/Travel%20Inspiration-2/1.png",
+      "galleryPreview": "/inspirations/Travel%20Inspiration-2/1.png",
+      "originalGalleryPreview": "/inspirations/Travel%20Inspiration-2/1.png",
+      "fullPage": "/inspirations/Travel%20Inspiration-2/2.png",
+      "images": [
+        {
+          "src": "/inspirations/Travel%20Inspiration-2/2.png",
+          "label": "2",
+          "width": 2486,
+          "height": 1818
+        },
+        {
+          "src": "/inspirations/Travel%20Inspiration-2/1.png",
+          "label": "1",
+          "width": 2560,
+          "height": 1440
+        },
+        {
+          "src": "/inspirations/Travel%20Inspiration-2/3.png",
+          "label": "3",
+          "width": 2560,
+          "height": 1100
+        },
+        {
+          "src": "/inspirations/Travel%20Inspiration-2/4.png",
+          "label": "4",
+          "width": 2472,
+          "height": 1264
+        },
+        {
+          "src": "/inspirations/Travel%20Inspiration-2/5.png",
+          "label": "5",
+          "width": 2434,
+          "height": 980
+        }
+      ]
+    },
+    {
+      "id": "Travel Inspiration-3",
+      "folder": "Travel Inspiration-3",
+      "title": "Travel Website",
+      "category": "Travel",
+      "type": "Website",
+      "style": "Editorial",
+      "tags": [
+        "travel"
+      ],
+      "description": "Website inspiration assets from the Travel Inspiration-3 folder.",
+      "designDirection": "Use the layout, imagery, spacing, color, and section rhythm shown in this asset set.",
+      "thumbnail": "/inspirations/Travel%20Inspiration-3/Slice%201.png",
+      "galleryPreview": "/inspirations/Travel%20Inspiration-3/Slice%201.png",
+      "originalGalleryPreview": "/inspirations/Travel%20Inspiration-3/Slice%201.png",
+      "fullPage": "/inspirations/Travel%20Inspiration-3/Slice%204.png",
+      "images": [
+        {
+          "src": "/inspirations/Travel%20Inspiration-3/Slice%204.png",
+          "label": "Slice 4",
+          "width": 2480,
+          "height": 1586
+        },
+        {
+          "src": "/inspirations/Travel%20Inspiration-3/Slice%201.png",
+          "label": "Slice 1",
+          "width": 2664,
+          "height": 1522
+        },
+        {
+          "src": "/inspirations/Travel%20Inspiration-3/Slice%202.png",
+          "label": "Slice 2",
+          "width": 2380,
+          "height": 882
+        },
+        {
+          "src": "/inspirations/Travel%20Inspiration-3/Slice%203.png",
+          "label": "Slice 3",
+          "width": 2740,
+          "height": 1138
+        }
+      ]
+    }
+  ]
+}
