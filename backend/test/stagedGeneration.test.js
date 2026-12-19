@@ -8835,3 +8835,42 @@ test("split a context module and a full batch of React consumers without changin
   assert.deepEqual(batches.flat(), files);
   assert.deepEqual(planStagedFileBatches(files, 2), batches);
 });
+
+test("hosted continuation revalidates the saved prefix and never regenerates successful batches", async () => {
+  await withProvider(async () => {
+    const brief = { ...context(), requirements: { pages: ["Home"], devices: ["Desktop", "Mobile"] } };
+    const stages = [];
+    global.fetch = async (_url, options) => {
+      const body = JSON.parse(options.body);
+      if (body.messages[0].content.includes("Stage A manifest response only")) {
+        stages.push("manifest");
+        return successResponse(manifest());
+      }
+      const requested = requestedFilesFromBody(body);
+      stages.push(requested.map((file) => file.path).join(","));
+      return successResponse({ files: requested.map(({ path, language }) => ({ path, language, content: sourceByPath[path] })) });
+    };
+    const stop = new Error("next request");
+    let previous = null;
+    const run = (input = brief) => generateProject(input, {
+      generationId: "bounded-step-" + stages.length,
+      continuation: { previous, pause(state) { previous = JSON.parse(JSON.stringify(state)); throw stop; } },
+    });
+    for (let index = 0; index < 4; index++) {
+      await assert.rejects(run(), (error) => error === stop);
+      assert.equal(stages.length, index + 1);
+      assert.equal(previous.calls, index + 1);
+      assert.equal(previous.groups.length, index);
+    }
+    await assert.rejects(run({ ...brief, persona: "different" }), /brief changed/);
+    const file = previous.groups[0][0];
+    const saved = file.path;
+    file.path = "../outside";
+    await assert.rejects(run(), /revalidation/);
+    file.path = saved;
+    const result = await run();
+    assert.equal(result.projectName, "Cafe");
+    assert.equal(stages.length, 4);
+    assert.equal(new Set(stages).size, 4);
+  });
+});

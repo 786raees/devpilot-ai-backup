@@ -207,20 +207,30 @@ export async function exportProject(projectId, projectName = 'DevPilot Project')
   window.setTimeout(() => URL.revokeObjectURL(objectUrl), 1000)
 }
 
-export async function generateProject(projectId, clientRequestId = '') {
+export async function generateProject(projectId, clientRequestId = '', onProgress) {
   const id = typeof projectId === 'string' ? projectId.trim() : ''
 
   if (!id) throw new Error('Project ID is required to generate a project.')
 
-  const response = await fetch(`${API_URL}/projects/${encodeURIComponent(id)}/generate`, {
-    method: 'POST',
-    headers: getAuthHeaders(),
-    body: JSON.stringify(clientRequestId ? { clientRequestId } : {}),
-  })
-  const data = await parseJsonResponse(response)
-
-  if (!response.ok) throw createProjectError(data, 'Could not generate this project.')
-  return data
+  let continueFrom
+  let requestId = clientRequestId
+  for (let step = 0; step < 35; step++) {
+    const response = await fetch(`${API_URL}/projects/${encodeURIComponent(id)}/generate`, {
+      method: 'POST',
+      headers: getAuthHeaders(),
+      body: JSON.stringify({ clientRequestId: requestId || undefined, resumable: true, continueFrom }),
+    })
+    const data = await parseJsonResponse(response)
+    if (!response.ok) throw createProjectError(data, 'Could not generate this project.')
+    if (response.status !== 202) return data
+    if (!data.continueFrom || data.continueFrom === continueFrom || !data.clientRequestId) {
+      throw new Error('Invalid generation checkpoint. Refresh the project before retrying.')
+    }
+    onProgress?.(data.completedBatches, data.totalBatches)
+    requestId = data.clientRequestId
+    continueFrom = data.continueFrom
+  }
+  throw new Error('Generation exceeded its step limit.')
 }
 
 export async function cancelProjectGeneration(projectId, clientRequestId) {

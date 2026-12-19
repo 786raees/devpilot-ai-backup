@@ -54,7 +54,13 @@ const mockProject = {
     project.save = async () => project;
     return project;
   },
-  async findOneAndUpdate(query, update) {
+  findOneAndUpdate(query, update) {
+    const result = this.applyUpdate(query, update);
+    result.select = () => result;
+    return result;
+  },
+  async applyUpdate(query, update) {
+    if (query.generationRunId && query.generationRunId !== projectStore.generationRunId) return null;
     if (query.generationClientRequestId) {
       if (query.user !== projectStore.user || query.generationClientRequestId !== projectStore.generationClientRequestId || projectStore.generationStatus !== "generating") return null;
       Object.assign(projectStore, update.$set);
@@ -82,8 +88,9 @@ const mockProject = {
     };
   },
   async updateOne(_query, update) {
-    projectStore.generationStatus = update.$set.generationStatus;
-    projectStore.generationError = update.$set.generationError;
+    Object.assign(projectStore, update.$set);
+    for (const key of Object.keys(update.$unset || {})) delete projectStore[key];
+    return { matchedCount: 1 };
   },
 };
 
@@ -145,6 +152,10 @@ Module._load = function loadWithGenerationMocks(request, parent, isMain) {
     async generateProject() {
       const options = arguments[1] || {};
       generationCalls += 1;
+      if (generateMode === "checkpoint") {
+        const { previous, pause } = options.continuation;
+        pause({ groups: previous ? [[]] : [], calls: previous ? 2 : 1 }, 3);
+      }
       const finish = (result) => {
         const candidateFiles = (Array.isArray(result.generatedFiles) ? result.generatedFiles : []).map((file, index) => {
           const path = /\.(?:js|mjs|cjs|jsx|ts|tsx|json|html|css|md|svg)$/i.test(file.path || "")
@@ -379,6 +390,33 @@ async function invokeCancel(clientRequestId, userId = "user-a") {
   await cancelProjectGeneration({ params: { id: projectStore._id }, userId, body: { clientRequestId } }, res);
   return res;
 }
+
+test("hosted steps rotate the lease, reject replays and cancel between batches", async () => {
+  setup();
+  const vercel = process.env.VERCEL;
+  process.env.VERCEL = "1";
+  try {
+    generateMode = "checkpoint";
+    const body = { resumable: true, clientRequestId: "initial-demo-generation-123" };
+    const first = await invoke(body);
+    assert.equal(first.statusCode, 202);
+    assert.equal(first.body.completedBatches, 0);
+    assert.equal(first.body.generationCheckpoint, undefined);
+    const next = { ...body, continueFrom: first.body.continueFrom };
+    const second = await invoke(next);
+    assert.equal(second.statusCode, 202);
+    assert.equal(second.body.completedBatches, 1);
+    assert.notEqual(second.body.continueFrom, first.body.continueFrom);
+    assert.equal((await invoke(next)).statusCode, 409);
+    assert.equal((await invokeCancel(body.clientRequestId)).statusCode, 202);
+    assert.equal(projectStore.generationStatus, "failed");
+    assert.equal(projectStore.generationCheckpoint, undefined);
+    assert.equal(generationCalls, 2);
+  } finally {
+    if (vercel === undefined) delete process.env.VERCEL;
+    else process.env.VERCEL = vercel;
+  }
+});
 
 async function invokeHistory(userId = "user-a", projectId = projectStore._id) {
   const res = { statusCode: 200, status(code) { this.statusCode = code; return this; }, json(body) { this.body = body; return this; } };
