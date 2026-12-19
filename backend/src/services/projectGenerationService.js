@@ -27,7 +27,7 @@ const {
   parseInspirationReview,
 } = require("./inspirationFidelityReview");
 const { createHash, randomUUID } = require("node:crypto");
-const { repairMissingStylesheets } = require("../generation/repairs/missingStylesheets");
+const { repairMissingStylesheets, repairEmptyCssReferences } = require("../generation/repairs/missingStylesheets");
 const { validateLayoutIslands } = require("../generation/schemas/layoutIdentitySchema");
 const { validateLayoutIslandsAgainstFiles } = require("../generation/validators/layoutIdentityValidator");
 const { validateFollowUpCssScope } = require("../generation/validators/followUpCssScopeValidator");
@@ -9125,14 +9125,15 @@ async function generateProject(context, { generationId = randomUUID(), deadlineA
   // Repair genuinely missing imported CSS before asking the model to repair
   // unrelated quality findings. This deterministic helper never overwrites an
   // existing file and never masks missing JavaScript modules or case errors.
-  const initialStylesheetRepair = repairMissingStylesheets(validation.value.files, payload.designProfiles);
-  if (initialStylesheetRepair.added.length) {
+  const initialFiles = isFollowUp ? validation.value.files : repairEmptyCssReferences(validation.value.files);
+  const initialStylesheetRepair = repairMissingStylesheets(initialFiles, payload.designProfiles);
+  if (initialStylesheetRepair.added.length || initialFiles !== validation.value.files) {
     payload = { ...payload, files: initialStylesheetRepair.files };
     validation = runSynchronousGenerationPhase({ generationId, phase: "candidate-validation", deadlineAt: generationDeadline, callBudget, resultOutcome: candidateValidationOutcome }, () => validateCandidate(payload, context, validationOptions()));
     throwCandidateValidationFailure(validation);
     layoutCheck = validation.layoutCheck;
     payload = { ...payload, files: validation.value.files };
-    console.info("Generated missing imported stylesheet before quality repair:", JSON.stringify({ generationId, phase: "initial-generation", addedFileCount: initialStylesheetRepair.added.length }));
+    console.info("Repaired generated CSS references before quality review:", JSON.stringify({ generationId, phase: "initial-generation", addedFileCount: initialStylesheetRepair.added.length }));
   }
 
   const initialCandidate = payload;
