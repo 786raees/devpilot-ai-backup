@@ -27,6 +27,7 @@ import {
   resolveWorkspaceProjectId,
   shouldCollapseWorkspaceMessage,
   shouldReconcileWorkspaceGeneration,
+  recoverInitialGeneration,
   shouldStartInitialGeneration,
   WORKSPACE_PROJECT_ID_KEY,
 } from './workspaceState'
@@ -203,7 +204,7 @@ export default function WorkspacePage({ isSidebarOpen = false, onSidebarToggle }
   const workspaceGenerationStatus = project?.generationStatus || ''
 
   useEffect(() => {
-    if (workspaceGenerationStatus !== 'generating') return undefined
+    if (!shouldReconcileWorkspaceGeneration({ generationStatus: workspaceGenerationStatus }, generationSubmitting)) return undefined
     const projectId = workspaceProjectId
     if (!projectId) return undefined
 
@@ -229,7 +230,7 @@ export default function WorkspacePage({ isSidebarOpen = false, onSidebarToggle }
       }
       if (reconciliationSequenceRef.current === sequence) reconciliationSequenceRef.current += 1
     }
-  }, [workspaceGenerationStatus, workspaceProjectId, reconcileWorkspaceStatus])
+  }, [workspaceGenerationStatus, workspaceProjectId, reconcileWorkspaceStatus, generationSubmitting])
 
   useEffect(() => {
     const input = composerInputRef.current
@@ -251,10 +252,17 @@ export default function WorkspacePage({ isSidebarOpen = false, onSidebarToggle }
 
     try {
       const result = await generateProject(projectId, clientRequestId)
+      if (projectIdRef.current !== projectId) return
       const generatedProject = getProjectFromResponse(result)
       if (!generatedProject) throw new Error('Generation completed, but the saved project result was missing.')
       setProject(generatedProject)
     } catch (error) {
+      const saved = await recoverInitialGeneration(error, async () => getProjectFromResponse(await getProject(projectId)))
+      if (projectIdRef.current !== projectId) return
+      if (saved) {
+        setProject(saved)
+        return
+      }
       setGenerationError(error?.requestId ? `${error.message} (Reference: ${error.requestId})` : (error?.message || 'Generation failed.'))
       setProject((current) => current ? { ...current, generationStatus: 'failed' } : current)
     } finally {

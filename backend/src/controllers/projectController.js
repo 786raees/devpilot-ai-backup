@@ -189,7 +189,15 @@ const ALLOWED_REQUIREMENT_FIELDS = [
 ];
 
 const isValidProjectId = (id) => mongoose.Types.ObjectId.isValid(id);
-const GENERATION_LEASE_MS = 15 * 60 * 1000;
+function generationStaleBefore(budgetMs) {
+  // Long local builds can outlive the normal lease. Allow time for persistence too.
+  return new Date(Date.now() - Math.max(15 * 60 * 1000, budgetMs + 30000));
+}
+
+function hasExpiredGeneration(project, staleBefore) {
+  const startedAt = project.generationStartedAt ?? project.updatedAt;
+  return project.generationStatus === "generating" && startedAt != null && startedAt < staleBefore;
+}
 const FOLLOW_UP_MAX_LENGTH = 12000;
 const MAX_CONVERSATION_MESSAGES = 100;
 const MAX_FOLLOW_UP_CONTEXT_MESSAGES = 20;
@@ -455,6 +463,12 @@ const getProject = async (req, res) => {
         success: false,
         message: "Project not found.",
       });
+    }
+
+    // Report retry eligibility without writing during a read or clearing the run guard.
+    if (project.generationStatus === "generating" && hasExpiredGeneration(project, generationStaleBefore(getGenerationBudgetMs()))) {
+      project.generationStatus = "failed";
+      project.generationError = "Generation stopped responding. You can retry without losing saved files.";
     }
 
     return res.status(200).json({
@@ -889,7 +903,7 @@ const generateProjectForUser = async (req, res) => {
     });
     if (!checkedRequirements.valid) return requirementsValidationResponse(res, checkedRequirements);
     generationStage = "claim-generation";
-    const staleBefore = new Date(Date.now() - GENERATION_LEASE_MS);
+    const staleBefore = generationStaleBefore(configuredGenerationBudgetMs);
     claimedProject = await Project.findOneAndUpdate(
       {
         _id: id,
@@ -1161,10 +1175,8 @@ const followUpProject = async (req, res) => {
     if (!user?.userType) return res.status(403).json({ success: false, message: "A valid user persona is required before editing a project." });
     const currentProject = await Project.findOne({ _id: id, user: req.userId });
     if (!currentProject) return res.status(404).json({ success: false, message: "Project not found." });
-    const staleBefore = new Date(Date.now() - GENERATION_LEASE_MS);
-    const staleGenerating = currentProject.generationStatus === "generating"
-      && ((currentProject.generationStartedAt && currentProject.generationStartedAt < staleBefore)
-        || (!currentProject.generationStartedAt && currentProject.updatedAt < staleBefore));
+    const staleBefore = generationStaleBefore(followUpConfiguredBudgetMs);
+    const staleGenerating = hasExpiredGeneration(currentProject, staleBefore);
     const staleMessageReference = staleGenerating
       ? getStaleFollowUpMessageReference(currentProject.conversation, currentProject.generationClientRequestId)
       : null;

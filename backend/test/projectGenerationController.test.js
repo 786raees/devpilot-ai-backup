@@ -134,7 +134,7 @@ Module._load = function loadWithGenerationMocks(request, parent, isMain) {
   if (parent?.filename === controllerPath && request === "../generation/context/projectGenerationContext") return { buildProjectGenerationContext: async (_project, options) => { generationContextOptions = options; return {}; } };
   if (parent?.filename === controllerPath && request === "../services/projectGenerationService") return {
     ProjectGenerationError: MockGenerationError,
-    getGenerationBudgetMs: () => generateMode === "expired-before-persist" ? -1 : (generateMode === "slow-save" ? 1000 : 270000),
+    getGenerationBudgetMs: () => generateMode === "long-local" ? 1700000 : generateMode === "expired-before-persist" ? -1 : (generateMode === "slow-save" ? 1000 : 270000),
     runGenerationPhase: async (_options, operation) => {
       if (generateMode === "expires-before-persistence-operation" && _options.phase === "project-persistence") {
         Date.now = () => _options.deadlineAt + 1;
@@ -391,6 +391,33 @@ async function invokeProject(userId = "user-a", projectId = projectStore._id) {
   await getProject({ params: { id: projectId }, userId }, res);
   return res;
 }
+
+test("project polling reports expired builds as retryable without changing saved output or ownership", async () => {
+  setup();
+  projectStore.generationStatus = "generating";
+  projectStore.generationStartedAt = new Date(Date.now() - 16 * 60 * 1000);
+  const result = await invokeProject();
+  assert.equal(result.body.project.generationStatus, "failed");
+  assert.match(result.body.project.generationError, /retry/);
+  assert.deepEqual(result.body.project.generatedFiles, projectStore.generatedFiles);
+  assert.equal(projectStore.generationStatus, "generating");
+  assert.equal((await invokeProject("user-b")).statusCode, 404);
+  projectStore.updatedAt = projectStore.generationStartedAt;
+  projectStore.generationStartedAt = null;
+  assert.equal((await invokeProject()).body.project.generationStatus, "failed");
+  delete projectStore.updatedAt;
+});
+
+test("polling keeps active and extended local builds running", async () => {
+  setup("long-local");
+  projectStore.generationStatus = "generating";
+  projectStore.generationStartedAt = new Date(Date.now() - 16 * 60 * 1000);
+  assert.equal((await invokeProject()).body.project.generationStatus, "generating");
+  setup();
+  projectStore.generationStatus = "generating";
+  projectStore.generationStartedAt = new Date();
+  assert.equal((await invokeProject()).body.project.generationStatus, "generating");
+});
 
 test("generation persists files before returning success", async () => {
   setup();
