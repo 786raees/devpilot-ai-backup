@@ -372,6 +372,7 @@ class ProjectGenerationError extends Error {
 function safeProviderCategory(value) {
   if (typeof value !== "string") return null;
   const normalized = value.toLowerCase();
+  if (normalized === "credit_balance_exhausted") return "insufficient_quota";
   const categories = ["rate_limit", "insufficient_quota", "invalid_api_key", "authentication_error", "permission_error", "model_not_found", "context_length_exceeded", "invalid_request", "server_error", "service_unavailable"];
   return categories.find((category) => normalized.includes(category)) || null;
 }
@@ -2493,6 +2494,11 @@ async function fetchProviderResponse(providerPayload, apiKey, { generationId, ph
         console.warn("Retrying transient generation provider response:", JSON.stringify({ generationId, phase, attempt, upstreamStatus: response.status, providerErrorCategory: providerError.providerErrorCategory, retryDelayMs: retryDelay }));
         await delay(retryDelay);
         continue;
+      }
+      if (providerError.providerErrorCategory === "insufficient_quota") {
+        throw new ProjectGenerationError("AI provider quota exhausted.", "PROVIDER_QUOTA_EXHAUSTED", {
+          stage: "provider-http", upstreamStatus: response.status, generationId, phase, ...providerError,
+        });
       }
       console.error("Generation provider failure:", JSON.stringify({ generationId, stage: "provider-http", phase, errorCode: "PROVIDER_ERROR", upstreamStatus: response.status, ...providerError }));
       throw new ProjectGenerationError("The AI provider could not complete this generation. Please try again.", "PROVIDER_ERROR", {
@@ -9360,7 +9366,7 @@ async function generateProject(context, { continuation = null, generationId = ra
       }
       if (usedStagedGeneration) downstreamReserve.release("qualityRepair");
     } catch (error) {
-      if (error?.code === "GENERATION_CANCELLED") throw error;
+      if (error?.code === "GENERATION_CANCELLED" || error?.code === "PROVIDER_QUOTA_EXHAUSTED") throw error;
       if (usedStagedGeneration && initialRequiredChecksPassed) downstreamReserve.release("qualityRepair");
       const repairFailure = describeRepairFailure(error, repairFailureDetails);
       if (!initialRequiredChecksPassed) {

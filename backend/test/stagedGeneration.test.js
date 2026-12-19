@@ -8908,3 +8908,16 @@ test("hosted batch content failures retry once with a clean request and count bo
     assert.equal(attempts, 2);
   });
 });
+
+test("exhausted credit is actionable and never retried like a temporary 429", async () => {
+  await withProvider(async () => {
+    let calls = 0;
+    global.fetch = async () => {
+      calls++;
+      return { status: 429, ok: false, headers: new Headers(), json: async () => ({error:{code:"credit_balance_exhausted"}}),
+        text: async () => JSON.stringify({error:{code:"credit_balance_exhausted"}}) };
+    };
+    await assert.rejects(generateProject(context()), {code:"PROVIDER_QUOTA_EXHAUSTED"});
+    assert.equal(calls, 1);
+  });
+});

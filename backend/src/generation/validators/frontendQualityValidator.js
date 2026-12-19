@@ -642,7 +642,7 @@ function responsiveGridOverflowIssues(css, smallestViewport) {
   return issues.slice(0, 8);
 }
 
-function responsiveFlexOverflowIssues(source, css, smallestViewport) {
+function responsiveFlexOverflowIssues(sources, css, smallestViewport) {
   const blocks = cssRuleBlocks(css);
   const mobileBlocks = responsiveMediaRuleBlocks(css, smallestViewport);
   const selectorClasses = (selector) => selector.match(/\.[A-Za-z_][\w-]*/g)?.map((value) => value.slice(1)) || [];
@@ -659,11 +659,30 @@ function responsiveFlexOverflowIssues(source, css, smallestViewport) {
     const match = body.match(/\b(?:gap|column-gap)\s*:\s*(\d+(?:\.\d+)?)px\b/i);
     return match ? Number(match[1]) : 0;
   };
-  const staticClassCount = (className) => {
-    const escaped = className.replace(/[^a-zA-Z0-9_-]/g, "\\$&");
-    const pattern = new RegExp("className\\s*=\\s*(?:\"[^\"]*\\b" + escaped + "\\b[^\"]*\"|'[^']*\\b" + escaped + "\\b[^']*')", "gi");
-    return [...source.matchAll(pattern)].length;
+  // A fixed minimum constrains siblings in the same flex container. Counting
+  // occurrences across unrelated pages gives a fictitious width.
+  const rows = new Map();
+  const classes = (node) => {
+    const value = node.openingElement?.attributes.find((attr) => attr.name?.name === "className")?.value;
+    const literal = value?.type === "JSXExpressionContainer" ? value.expression : value;
+    return literal?.type === "StringLiteral" ? literal.value.split(/\s+/).filter(Boolean) : [];
   };
+  for (const moduleSource of sources) {
+    const ast = parseFrontendComposition(moduleSource);
+    if (!ast) continue;
+    walkFrontendAst(ast, (node) => {
+      if (node.type !== "JSXElement") return;
+      const counts = new Map();
+      for (const child of node.children) {
+        for (const name of new Set(classes(child))) counts.set(name, (counts.get(name) || 0) + 1);
+      }
+      for (const parent of classes(node)) {
+        if (!rows.has(parent)) rows.set(parent, new Map());
+        const maxima = rows.get(parent);
+        for (const [name, count] of counts) maxima.set(name, Math.max(count, maxima.get(name) || 0));
+      }
+    });
+  }
   const hasMobileAdaptation = (selector) => mobileBlocks.some((block) => sameSelector(block.selector, selector)
     && (/\bflex-wrap\s*:\s*wrap(?:-reverse)?\b/i.test(block.body)
       || /\bflex-direction\s*:\s*column\b/i.test(block.body)
@@ -689,7 +708,7 @@ function responsiveFlexOverflowIssues(source, css, smallestViewport) {
     });
     for (const child of childRules) {
       const childClass = selectorClasses(child.selector).find((className) => !parentClasses.includes(className));
-      const childCount = childClass ? staticClassCount(childClass) : 0;
+      const childCount = parentClasses.reduce((maximum, name) => Math.max(maximum, rows.get(name)?.get(childClass) || 0), 0);
       const itemMinimum = fixedChildMinimum(child.body);
       if (!childClass || childCount < 2 || !Number.isFinite(itemMinimum)) continue;
       const gap = fixedGap(parent.body);
@@ -1021,7 +1040,7 @@ function responsiveQualityIssues(source, css, devices, metadata = {}) {
   }
   if (selected.some((device) => device !== "Desktop")) {
     issues.push(...responsiveGridOverflowIssues(css, smallestViewport));
-    issues.push(...responsiveFlexOverflowIssues(source, css, smallestViewport));
+    issues.push(...responsiveFlexOverflowIssues(metadata.moduleSources || [source], css, smallestViewport));
     issues.push(...responsivePositioningOverlapIssues(source, css, smallestViewport));
     issues.push(...responsiveImageDistortionIssues(source, css, smallestViewport));
     issues.push(...responsiveTypographyIssues(source, css, smallestViewport));
@@ -2823,7 +2842,7 @@ function staticModuleRequests(files, composition, state) {
   const calls = [];
   for (const [filePath, source] of byPath) {
     if (!/^frontend\/.*\.[cm]?[jt]sx?$/i.test(filePath)) continue;
-    if (/\b(?:axios|XMLHttpRequest|WebSocket|EventSource|sendBeacon|eval)\b|\bimport\s*\(|\b(?:action|formAction)\s*=/i.test(source)) return false;
+    if (/\b(?:axios|XMLHttpRequest|WebSocket|EventSource|sendBeacon|eval)\b|\bimport\s*\(/i.test(source)) return false;
     const analysis = frontendComponentAnalysis(filePath, source, byPath);
     if (!analysis || !requestBindingIsSafe(analysis, null, null, "fetch")) return false;
     for (const node of analysis.ast.program.body) {
@@ -2836,6 +2855,8 @@ function staticModuleRequests(files, composition, state) {
     let unsupported = false;
     const start = calls.length;
     walkFrontendAst(analysis.ast, (node) => {
+      if (node.type === "JSXOpeningElement" && /^[a-z]/.test(jsxIdentifierName(node.name) || "")
+        && node.attributes.some((attr) => /^(?:action|formAction)$/i.test(attr.name?.name))) unsupported = true;
       const kind = requestLikeCall(node, analysis);
       if ((kind && kind !== "fetch") || (node.type === "Identifier" && node.name === "require")) unsupported = true;
       if (node.type === "Identifier" && node.name === "fetch") references++;
@@ -2881,8 +2902,12 @@ function collectFrontendRequestFacts(sourceFiles, frontendEntrypoint) {
     const returned = supportedComponentReturn(target.node);
     if (returned.status === "resolved") inspectRenderedJsxRequests(returned.expression, target, state);
   }
-  const requestsAccountedFor = !state.requests.length && !state.ambiguities.length && composition.evidence.ambiguities.length > 0
-    && (isClientOnlyRouteTree(sourceFiles, composition) || staticModuleRequests(sourceFiles, composition, state));
+  const onlyForwardedHandlers = state.ambiguities.every((issue) =>
+    issue.code === "UNRESOLVED_EVENT_HANDLER" && issue.reason === "The directly attached handler is shadowed-handler-parameter.");
+  const requestsAccountedFor = !state.requests.length && onlyForwardedHandlers && composition.evidence.ambiguities.length > 0
+    && ((!state.ambiguities.length && isClientOnlyRouteTree(sourceFiles, composition))
+      || staticModuleRequests(sourceFiles, composition, state));
+  if (requestsAccountedFor) state.ambiguities.length = 0;
   for (const ambiguity of requestsAccountedFor ? [] : composition.evidence.ambiguities) {
     addFrontendRequestAmbiguity(state, {
       code: ambiguity.code,
@@ -3818,6 +3843,7 @@ function validateFrontendQuality(files, options = {}) {
   }
 
   issues.push(...responsiveQualityIssues(source, css, options.devices, {
+    moduleSources: sourceFiles.map((path) => byPath.get(path) || ""),
     navigationComponentPath,
     navigationStylesheetPath,
     navigationSelector,

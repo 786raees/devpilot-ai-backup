@@ -1068,12 +1068,12 @@ const generateProjectForUser = async (req, res) => {
         error = new Error("Could not save the generation checkpoint.");
       }
     }
-    const retryable = ["STAGED_FILE_INVALID", "PROVIDER_TIMEOUT", "PROVIDER_UNAVAILABLE",
+    const retryable = ["PROVIDER_QUOTA_EXHAUSTED", "STAGED_FILE_INVALID", "PROVIDER_TIMEOUT", "PROVIDER_UNAVAILABLE",
       "INCOMPLETE_PROVIDER_RESPONSE", "MALFORMED_PROVIDER_RESPONSE", "GENERATION_BUDGET_EXHAUSTED"].includes(error?.code);
     let keepPrefix = false;
     if (retryable && claimedProject?.generationCheckpoint) {
       const saved = JSON.parse(claimedProject.generationCheckpoint);
-      keepPrefix = saved.groups.length < saved.total;
+      keepPrefix = saved.groups.length < saved.total || error.code === "PROVIDER_QUOTA_EXHAUSTED";
     }
     const failure = getGenerationFailureResponse(error);
     const expected = error instanceof ProjectGenerationError
