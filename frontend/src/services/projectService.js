@@ -1,3 +1,4 @@
+import { runGenerationSteps } from './generationSteps.js'
 import { getToken } from './authService'
 
 const API_URL = (import.meta.env.VITE_API_URL || '/api').replace(/\/$/, '')
@@ -212,25 +213,16 @@ export async function generateProject(projectId, clientRequestId = '', onProgres
 
   if (!id) throw new Error('Project ID is required to generate a project.')
 
-  let continueFrom
-  let requestId = clientRequestId
-  for (let step = 0; step < 35; step++) {
+  return runGenerationSteps(async (body) => {
     const response = await fetch(`${API_URL}/projects/${encodeURIComponent(id)}/generate`, {
       method: 'POST',
       headers: getAuthHeaders(),
-      body: JSON.stringify({ clientRequestId: requestId || undefined, resumable: true, continueFrom }),
+      body: JSON.stringify(body),
     })
     const data = await parseJsonResponse(response)
     if (!response.ok) throw createProjectError(data, 'Could not generate this project.')
-    if (response.status !== 202) return data
-    if (!data.continueFrom || data.continueFrom === continueFrom || !data.clientRequestId) {
-      throw new Error('Invalid generation checkpoint. Refresh the project before retrying.')
-    }
-    onProgress?.(data.completedBatches, data.totalBatches)
-    requestId = data.clientRequestId
-    continueFrom = data.continueFrom
-  }
-  throw new Error('Generation exceeded its step limit.')
+    return { status: response.status, data }
+  }, clientRequestId, onProgress)
 }
 
 export async function cancelProjectGeneration(projectId, clientRequestId) {
