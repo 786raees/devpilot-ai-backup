@@ -1094,3 +1094,20 @@ test("only invoked schema factories establish persistence", () => {
   assert.equal(check(source), false);
   assert.equal(check(source + " export const Product = productModel();"), true);
 });
+
+test("header setters and conditional static documents are distinct from dynamic API routing", () => {
+  const path = "backend/src/server.js";
+  const source = [
+    "import express from 'express'; const app = express();",
+    "app.use('/api', (req, res, next) => { res.setHeader('Cache-Control', 'no-store'); next(); });",
+    "app.get('/api/items', (req,res)=>res.json([]));",
+    "if (exists) { app.use(express.static(dir)); app.get(/^\\/(?:about|faq)?\\/?$/, (req,res)=>res.sendFile(index)); }",
+    "app.listen(5000);",
+  ].join("\n");
+  const check = (content) => collectBackendRouteFacts({ files: [{ path, content }], backendEntrypoint: path });
+  assert.deepEqual(check(source).ambiguities, []);
+  assert.deepEqual(check(source).routes.map((route) => route.path), ["/api/items"]);
+  assert.ok(check(source.replace("about|faq", "api|faq")).ambiguities.length);
+  assert.ok(check(source.replace("next();", "dispatch(req,res);")).ambiguities.length);
+  assert.ok(check(source.replace("sendFile", "json")).ambiguities.length);
+});

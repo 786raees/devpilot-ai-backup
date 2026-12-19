@@ -679,6 +679,36 @@ function isTopLevelExpressionCall(ancestors) {
   return parent?.type === "ExpressionStatement" && grandparent?.type === "Program";
 }
 
+// Header-only middleware can neither dispatch requests nor terminate them.
+function setsHeadersAndContinues(handler) {
+  if (!["ArrowFunctionExpression", "FunctionExpression"].includes(handler?.type)
+    || handler.params.length !== 3 || handler.params.some((p) => p.type !== "Identifier")
+    || handler.body.type !== "BlockStatement") return false;
+  const statements = handler.body.body;
+  const last = statements.at(-1)?.expression;
+  return statements.length > 1 && last?.type === "CallExpression"
+    && last.callee.name === handler.params[2].name && last.arguments.length === 0
+    && statements.slice(0, -1).every(({ expression: call }) => call?.type === "CallExpression"
+      && memberName(call.callee) === "setHeader" && call.callee.object.name === handler.params[1].name
+      && call.arguments.length === 2 && call.arguments.every((arg) => staticString(arg) !== null));
+}
+
+// Ignore only explicit HTML document fallbacks outside /api. They never
+// count as evidence for a requested JSON endpoint.
+function servesClientDocument(node) {
+  const [path, handler] = node.arguments;
+  if (node.arguments.length !== 2 || path?.type !== "RegExpLiteral" || path.flags
+    || !["FunctionExpression", "ArrowFunctionExpression"].includes(handler?.type)) return false;
+  const pattern = path.pattern.replaceAll("\\/", "/");
+  const pages = /^\^\/\(\?:([a-zA-Z0-9_|-]+)\)\??\/\?\$/.exec(pattern);
+  if (!pages || pages[1].split("|").some((page) => !page || page.toLowerCase() === "api")) return false;
+  const body = handler.body;
+  const call = body.type === "BlockStatement" && body.body.length === 1
+    ? body.body[0].expression || body.body[0].argument : body;
+  return call?.type === "CallExpression" && memberName(call.callee) === "sendFile"
+    && handler.params[1]?.type === "Identifier" && call.callee.object.name === handler.params[1].name;
+}
+
 function hasConditionalAncestor(ancestors) {
   return ancestors.some((node) => CONDITIONAL_NODE_TYPES.has(node.type));
 }
@@ -930,6 +960,7 @@ function collectModuleMetadata(filePath, ast, requireBindingSafe) {
     }
 
     const httpMethod = typeof method === "string" ? method.toUpperCase() : null;
+    if (method === "get" && servesClientDocument(node)) return;
     if (method === method?.toLowerCase() && HTTP_METHODS.has(httpMethod)) {
       if (!isTopLevelExpressionCall(ancestors)) {
         ambiguities.push({
@@ -966,6 +997,12 @@ function collectModuleMetadata(filePath, ast, requireBindingSafe) {
     }
 
     if (method !== "use") return;
+    const middleware = node.arguments[0];
+    if (node.arguments.length === 1 && middleware?.type === "CallExpression"
+      && middleware.callee.type === "MemberExpression" && !middleware.callee.computed
+      && expressFactories.has(middleware.callee.object.name) && memberName(middleware.callee) === "static") return;
+    if ((node.arguments.length === 1 || (node.arguments.length === 2 && isSupportedRoutePath(staticString(middleware))))
+      && setsHeadersAndContinues(node.arguments.at(-1))) return;
     if (!isTopLevelExpressionCall(ancestors)) {
       ambiguities.push({
         filePath,

@@ -1354,3 +1354,29 @@ test("fragment shells preserve distinct page imports through query-driven views 
   files.at(-2).content = home.replace('p.get("view")', "true");
   assert.equal(issues()[0].code, "REQUESTED_PAGE_EVIDENCE_INCONCLUSIVE");
 });
+
+test("native shells and fully assigned query views prove pages without treating prose as require calls", () => {
+  const { collectFrontendRequestFacts, findRequestedPageCompletionIssues } = require("../src/generation/validators/frontendQualityValidator");
+  const files = frontendFiles({
+    main: 'import {createRoot} from "react-dom/client";import App from "./App.jsx";createRoot(root).render(<App/>);',
+    appImports: 'import {Routes, Route} from "react-router-dom";import Home from "./Home.jsx"; import Shell from "./Shell.jsx"; import About from "./About.jsx";',
+    app: 'export default function App(){return <Shell><Routes><Route path="/" element={<Home/>}/><Route path="/about" element={<About/>}/><Route path="*" element={<p>Missing</p>}/></Routes></Shell>}',
+  });
+  const home = 'import {load} from "./api.js"; function Shop(){return <p>Shop</p>} export default function Home(){let content; if(shop) content=<Shop/>; else content=<h1>Home</h1>; return <div>{content}</div>}';
+  const shell = 'export default function Shell({children}){return <div><main>{children}</main></div>}';
+  files.push({ path: "frontend/src/About.jsx", content: "export default function About(){return <main>About</main>}" },
+    { path: "frontend/src/Home.jsx", content: home }, { path: "frontend/src/Shell.jsx", content: shell },
+    { path: "frontend/src/api.js", content: 'export const message = "Orders require a connection";export function load(){return fetch("/api/items")}' });
+  const pages = () => findRequestedPageCompletionIssues(files, ["Home", "About"], "frontend/src/main.jsx", { requirePageEvidence: true });
+  const facts = () => collectFrontendRequestFacts(files, "frontend/src/main.jsx");
+  assert.deepEqual(pages(), []);
+  assert.equal(facts().complete, true);
+  assert.equal(facts().requests[0].path, "/api/items");
+  files.at(-1).content += ';require("unresolved")';
+  assert.equal(facts().complete, false);
+  files.at(-2).content = shell.replace("<main>", "<main hidden>");
+  assert.ok(pages().length);
+  files.at(-2).content = shell;
+  files.at(-3).content = home.replace("else content=<h1>Home</h1>;", "");
+  assert.ok(pages().length);
+});
