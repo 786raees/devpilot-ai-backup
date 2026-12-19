@@ -2544,7 +2544,7 @@ function backendImplementationGuidance(context) {
   return (starter
     ? " The provided default MERN starter has a platform-defined public GET /api/ready endpoint. Implement it in the Express entry module, returning actual Mongoose connection readiness and 503 when disconnected. No business API or authentication is implied."
     : " Use HTTP methods, paths, and entities explicitly requested in the project brief as implementation conventions. Record these consistently in sharedContracts and implement the same contract in each applicable file. Do not leave agreed routes as unconfigured adapter stubs.")
-    + " Use a single top-level const app = express() in the backend entry file with explicit app.get/post calls and app.listen. Use express.json() and express.static() as needed. Put validation and error handling in route handlers with a shared error helper. Guard process.env.MONGODB_URI before mongoose.connect and declare models using const schema = new mongoose.Schema({...}) and mongoose.model with a literal model name. Use flat React Router routes with static page paths. Keep service calls in a shared .js module with direct fetch using literal same-origin paths, explicit HTTP methods and query parameters after ?. Use local data in the sandbox preview when no API is available. Never simulate successful database writes.";
+    + " Use a single top-level const app = express() in the backend entry file with explicit app.get/post calls and app.listen. Use express.json() and express.static() as needed. Put validation and error handling in route handlers with a shared error helper. Only read the database setting in server.js using const uri = process.env.MONGODB_URI; guard uri before mongoose.connect(uri). In app.js use the existing Mongoose connection and never declare database configuration, example credentials or environment metadata. For .env.example use only MONGODB_URI=your_mongodb_connection_string_here and PORT=5000 and declare models using const schema = new mongoose.Schema({...}) and mongoose.model with a literal model name. Use flat React Router routes with static page paths. Keep service calls in a shared .js module with direct fetch using literal same-origin paths, explicit HTTP methods and query parameters after ?. Use local data in the sandbox preview when no API is available. Never simulate successful database writes.";
 }
 
 const STAGE_A_FUNCTIONAL_PLAN_CONTRACT = `AUTHORITATIVE FUNCTIONAL BLUEPRINT: The supplied generationPlan version 2 is the authoritative semantic functional blueprint. Preserve its exact page and feature responsibilities while decomposing implementation files. Assign pageOwnership from the plan's semantic pages using exact page names; pageOwnership remains the sole physical file-to-page authority. Preserve each feature's implementation intent: client-side features must be implemented in their owning frontend pages without invented backend work, while backend-powered, persistent, or authenticated features require the corresponding backend capabilities and evidence. Keep visualSpecification as the sole visual authority, sharedContracts only for resolved implementation conventions, and file dependencies in the existing dependency structure. Preserve feature IDs in relevant implementation conventions where practical, but do not duplicate generationPlan into new manifest fields. Treat unresolved ownership, feature intent, and backend capabilities as unresolved: do not turn them into established facts or invent endpoints, models, persistence, authentication, or API contracts.`;
@@ -6556,7 +6556,7 @@ async function generateProjectStaged({ context, providerPayload, fileProviderPay
     if (prior && topLevel && batchIndex <= cursor) {
       const saved = validateStagedFileResponse({ files: groups[batchIndex - 1] }, requestedFiles, limits,
         manifest.packageConfiguration, { allowMissingReadme: true });
-      if (!saved.valid) throw stagedError("Saved batch failed revalidation.", "STAGED_FILE_INVALID", { generationId, phase });
+      if (!saved.valid || (saved.files.length && !validateGeneratedFileUpdates(saved.files).valid)) throw stagedError("Saved batch failed revalidation.", "STAGED_FILE_INVALID", { generationId, phase });
       for (const file of saved.files) {
         totalBytes += Buffer.byteLength(file.content, "utf8");
         if (totalBytes > limits.maxTotalBytes) throw stagedError("Saved project exceeds the file size budget.", "GENERATION_OUTPUT_LIMIT_EXCEEDED", { generationId, phase });
@@ -6883,6 +6883,21 @@ async function generateProjectStaged({ context, providerPayload, fileProviderPay
       stagedRequestBudget.fail(activeReservationId);
       finishRequestDiagnostic("failure", validationError);
       throw validationError;
+    }
+    // Check content before writing partial source to a hosted project. Never persist
+    // a rejected batch or include its contents in diagnostics or retry requests.
+    if (continuation && checked.files.length) {
+      const contentCheck = validateGeneratedFileUpdates(checked.files);
+      if (!contentCheck.valid) {
+        const rejected = stagedError("The file batch did not pass content validation. Retry generation.", "STAGED_FILE_INVALID", {
+          generationId, phase, stage: "staged-file-validation",
+          issueCodes: contentCheck.errors.map((issue) => issue.code),
+          affectedFiles: contentCheck.errors.map((issue) => issue.file).filter(Boolean),
+        });
+        stagedRequestBudget.fail(activeReservationId);
+        finishRequestDiagnostic("failure", rejected);
+        throw rejected;
+      }
     }
     if (stageScope === "backend" && checked.implementationContractPresent && checked.implementationContract) {
       implementationContractDeclarations.push(checked.implementationContract);

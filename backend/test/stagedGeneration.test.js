@@ -8868,6 +8868,10 @@ test("hosted continuation revalidates the saved prefix and never regenerates suc
     file.path = "../outside";
     await assert.rejects(run(), /revalidation/);
     file.path = saved;
+    const original = file.content;
+    file.content = 'const API_KEY = "unsafe-test-value";';
+    await assert.rejects(run(), /revalidation/);
+    file.content = original;
     const result = await run();
     assert.equal(result.projectName, "Cafe");
     assert.equal(stages.length, 4);
