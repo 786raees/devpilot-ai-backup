@@ -1297,6 +1297,11 @@ function staticRouteAttributeValue(attribute) {
   return expression?.type === "StringLiteral" ? expression.value : null;
 }
 
+function isTransparentWrapper(binding) {
+  return (binding?.source === "react" && ["StrictMode", "Fragment"].includes(binding.importedName))
+    || (binding?.source === "react-router-dom" && ["BrowserRouter", "HashRouter", "MemoryRouter"].includes(binding.importedName));
+}
+
 function hasSupportedReactRouterBinding(analysis, localName, importedName) {
   const binding = analysis?.imports?.get(localName);
   return binding?.source === "react-router-dom" && binding.importedName === importedName;
@@ -1683,9 +1688,7 @@ function inspectReturnedJsx(expression, ownerAnalysis, analyses, evidence = null
       return;
     }
     const binding = ownerAnalysis.imports.get(name);
-    const transparentRouter = binding?.source === "react-router-dom"
-      && ["BrowserRouter", "HashRouter", "MemoryRouter"].includes(binding.importedName);
-    if (/^[a-z]/.test(name) || transparentRouter) {
+    if (/^[a-z]/.test(name) || isTransparentWrapper(binding)) {
       for (const child of node.children || []) visit(child, state);
       return;
     }
@@ -2614,14 +2617,34 @@ function inspectRenderedJsxRequests(expression, target, state) {
       return;
     }
     const binding = target.analysis.imports.get(name);
-    const transparentRouter = binding?.source === "react-router-dom"
-      && ["BrowserRouter", "HashRouter", "MemoryRouter"].includes(binding.importedName);
     if (/^[a-z]/.test(name)) inspectRenderedEventAttributes(opening, target, state);
-    if (/^[a-z]/.test(name) || transparentRouter) {
+    if (/^[a-z]/.test(name) || isTransparentWrapper(binding)) {
       for (const child of node.children || []) visit(child, routeState);
     }
   };
   visit(expression);
+}
+
+// A dynamic UI subtree cannot hide a supported request if every source module
+// parses and the entire frontend has no request primitives or API destinations.
+function isClientOnlyRouteTree(sourceFiles, composition) {
+  if (!composition.routes.some((route) => route.status === "implemented")) return false;
+  const uiAmbiguities = new Set(["UNSUPPORTED_ROUTE_COMPOSITION", "UNSUPPORTED_NATIVE_ELEMENT_CHILD", "COMPONENT_RESOLUTION_INCONCLUSIVE"]);
+  if (composition.evidence.ambiguities.some((item) => !uiAmbiguities.has(item.code))) return false;
+  const modules = new Map(sourceFiles.filter((file) => /^frontend\/.*\.[cm]?[jt]sx?$/i.test(file.path))
+    .map((file) => [file.path, file.content]));
+  for (const [filePath, source] of modules) {
+    if (/\b(?:fetch|axios|XMLHttpRequest|WebSocket|EventSource|sendBeacon|action|formAction|require|eval)\b|\/api\b|\bimport\s*\(/i.test(source)) return false;
+    const analysis = frontendComponentAnalysis(filePath, source, modules);
+    if (!analysis || containsRequestLikeCall(analysis.ast, analysis)) return false;
+    for (const node of analysis.ast.program.body) {
+      if (!node.source) continue;
+      const specifier = node.source.value;
+      if (!resolveImportPath(filePath, specifier, modules) && !specifier.endsWith(".css")
+        && !["react", "react-dom/client", "react-router-dom", "lucide-react"].includes(specifier)) return false;
+    }
+  }
+  return modules.size > 0;
 }
 
 function collectFrontendRequestFacts(sourceFiles, frontendEntrypoint) {
@@ -2644,7 +2667,9 @@ function collectFrontendRequestFacts(sourceFiles, frontendEntrypoint) {
     const returned = supportedComponentReturn(target.node);
     if (returned.status === "resolved") inspectRenderedJsxRequests(returned.expression, target, state);
   }
-  for (const ambiguity of composition.evidence.ambiguities) {
+  const clientOnly = !state.requests.length && !state.ambiguities.length && composition.evidence.ambiguities.length > 0
+    && isClientOnlyRouteTree(sourceFiles, composition);
+  for (const ambiguity of clientOnly ? [] : composition.evidence.ambiguities) {
     addFrontendRequestAmbiguity(state, {
       code: ambiguity.code,
       filePath: ambiguity.filePath,
@@ -2660,7 +2685,7 @@ function collectFrontendRequestFacts(sourceFiles, frontendEntrypoint) {
     frontendEntrypoint: composition.evidence.frontendEntrypoint,
     requests: state.requests,
     ambiguities: state.ambiguities,
-    complete: !composition.ambiguous && state.ambiguities.length === 0,
+    complete: (clientOnly || !composition.ambiguous) && state.ambiguities.length === 0,
   };
 }
 
@@ -2677,6 +2702,23 @@ function findRequestedPageCompletionIssues(sourceFiles, requestedPages, frontend
 
   if (options.requirePageEvidence === true && pages.length > 1
     && (!hasRouteDeclaration || hasAmbiguousRouteDeclaration)) {
+    // A catch-all or dynamic sibling can make the overall tree inconclusive.
+    // Only accept direct, distinct page imports mounted at the requested paths.
+    const matchedPaths = new Set();
+    const matchedFiles = new Set();
+    const allPagesMounted = pages.every((page) => {
+      const candidates = requestedPageRouteCandidates(page);
+      const matches = routes.filter((entry) => candidates.includes(entry.route));
+      if (matches.length !== 1) return false;
+      const entry = matches[0];
+      if (entry.status !== "implemented" || entry.reason !== "imported-component" || !entry.elementPath
+        || matchedPaths.has(entry.route) || matchedFiles.has(entry.elementPath)) return false;
+      matchedPaths.add(entry.route);
+      matchedFiles.add(entry.elementPath);
+      return true;
+    });
+    if (allPagesMounted) return [];
+
     const renderedEvidence = options.renderedCompositionEvidence;
     const associatedPageNames = new Set((Array.isArray(renderedEvidence?.pageAssociations)
       ? renderedEvidence.pageAssociations

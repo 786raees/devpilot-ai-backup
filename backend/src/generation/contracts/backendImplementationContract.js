@@ -1358,12 +1358,56 @@ function isThrowingGuard(node) {
     && node.body[0].type === "ThrowStatement";
 }
 
+// Recognize an optional connection helper that returns an empty string when
+// the environment value is absent. Keep optional values out of required env facts.
+function guardedMongoUri(node) {
+  if (node?.type !== "ConditionalExpression" || node.test?.operator !== "==="
+    || node.test.left?.operator !== "typeof" || staticString(node.test.right) !== "string"
+    || staticString(node.alternate) !== "") return null;
+  const name = staticProcessEnvName(node.test.left.argument);
+  const value = node.consequent;
+  if (!/^MONGO(?:DB)?_URI$/.test(name) || value?.type !== "CallExpression"
+    || memberName(value.callee) !== "trim" || value.arguments.length
+    || staticProcessEnvName(value.callee.object) !== name) return null;
+  return name;
+}
+
+function connectsWithGuardedUri(ast, mongooseAliases) {
+  const functions = topLevelNodes(ast).map((node) => node.type === "ExportNamedDeclaration" ? node.declaration : node)
+    .filter((node) => node?.type === "FunctionDeclaration" && node.id);
+  const readers = new Set(functions.filter((fn) => fn.params.length === 0 && fn.body.body.length === 1
+    && fn.body.body[0].type === "ReturnStatement" && guardedMongoUri(fn.body.body[0].argument))
+    .map((fn) => fn.id.name));
+  if (!readers.size) return false;
+  return functions.some((fn) => {
+    const statements = fn.body.body;
+    return statements.some((statement, index) => {
+      if (statement.type !== "VariableDeclaration" || statement.kind !== "const") return false;
+      const uri = statement.declarations.find(({ id, init }) => id.type === "Identifier"
+        && init?.type === "CallExpression" && readers.has(init.callee.name));
+      if (!uri) return false;
+      const guard = statements[index + 1];
+      if (guard?.type !== "IfStatement" || guard.test.operator !== "!" || guard.test.argument?.name !== uri.id.name
+        || guard.consequent.type !== "ReturnStatement" || guard.consequent.argument?.type !== "NullLiteral") return false;
+      let connected = false;
+      for (const next of statements.slice(index + 2)) {
+        walkAst(next, (call) => {
+          if (call.type === "CallExpression" && mongooseAliases.has(call.callee.object?.name)
+            && memberName(call.callee) === "connect" && call.arguments[0]?.name === uri.id.name) connected = true;
+        });
+      }
+      return connected;
+    });
+  });
+}
+
 function sourceFacts(files) {
   const routeFacts = [];
   const routeCandidates = [];
   const modelNames = new Set();
   const environmentNames = new Set();
   let hasDatabaseConnection = false;
+  let hasGuardedMongoConnection = false;
   let appMiddlewareUnverified = false;
   for (const file of Array.isArray(files) ? files : []) {
     if (!file || typeof file.path !== "string" || !file.path.startsWith("backend/") || typeof file.content !== "string") continue;
@@ -1373,12 +1417,13 @@ function sourceFacts(files) {
     const processBindingSafe = !hasUnsafeBinding(ast, "process");
     const mongooseAliases = collectMongooseAliases(ast, requireBindingSafe);
     const expressAppBindings = collectExpressAppBindings(ast, requireBindingSafe);
+    let connects = false;
     walkAst(ast, (node) => {
       if (node.type !== "CallExpression") return;
       const callee = node.callee;
       const method = memberName(callee);
       const objectName = callee?.object?.type === "Identifier" ? callee.object.name : "";
-      if (mongooseAliases.has(objectName) && method === "connect") hasDatabaseConnection = true;
+      if (mongooseAliases.has(objectName) && method === "connect" && node.arguments.length) connects = true;
       if (expressAppBindings.has(objectName) && method === "use") appMiddlewareUnverified = true;
       if (method && HTTP_METHODS.has(method.toUpperCase()) && expressAppBindings.has(objectName)) {
         const path = staticString(node.arguments?.[0]);
@@ -1396,6 +1441,8 @@ function sourceFacts(files) {
         if (name) modelNames.add(name);
       }
     });
+    hasDatabaseConnection ||= connects;
+    hasGuardedMongoConnection ||= connects && processBindingSafe && connectsWithGuardedUri(ast, mongooseAliases);
     walkAst(ast, (node) => {
       if (processBindingSafe && node.type === "IfStatement"
         && node.test?.type === "UnaryExpression"
@@ -1407,7 +1454,7 @@ function sourceFacts(files) {
     });
   }
   if (!appMiddlewareUnverified) routeFacts.push(...routeCandidates);
-  return { routeFacts, modelNames, environmentNames, hasDatabaseConnection };
+  return { routeFacts, modelNames, environmentNames, hasDatabaseConnection, hasGuardedMongoConnection };
 }
 
 function normalizedCapabilityId(value) {
@@ -1449,7 +1496,7 @@ function capabilityEvidence(capability, contract, source) {
         || /\b(?:auth|login|signin|signup|register|session|account|password)\b/.test(routePaths)
         || /\b(?:jwt|auth|session|oauth)\b/.test(environmentNames);
     case "data-persistence":
-      return hasModel || (source?.hasDatabaseConnection === true
+      return hasModel || source?.hasGuardedMongoConnection === true || (source?.hasDatabaseConnection === true
         && /\b(?:mongo|mongodb|database|db|postgres|mysql|redis)(?:\b|_)/.test(environmentNames));
     case "server-crud":
     case "content-management":

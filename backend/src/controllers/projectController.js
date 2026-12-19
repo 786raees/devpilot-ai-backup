@@ -1427,6 +1427,23 @@ const exportProject = async (req, res) => {
       entries.push({ name: checked.normalizedPath, content: Buffer.from(file.content, "utf8") });
     }
 
+    // Match frontendBuildabilityService's automatic JSX runtime in standalone Vite exports.
+    const manifest = entries.find((entry) => entry.name === "frontend/package.json");
+    if (manifest && !entries.some((entry) => /^frontend\/vite\.config\.[cm]?[jt]s$/i.test(entry.name))) {
+      let pkg;
+      try {
+        pkg = JSON.parse(manifest.content.toString("utf8"));
+      } catch {
+        // Preserve legacy exports with a non-JSON manifest.
+      }
+      if (pkg?.dependencies?.react && (pkg.devDependencies?.vite || pkg.dependencies.vite)) {
+        entries.push({
+          name: "frontend/vite.config.mjs",
+          content: Buffer.from('export default { esbuild: { jsx: "automatic" } };\n'),
+        });
+      }
+    }
+
     // Visual editor changes are stored separately from source edits. Carry the
     // saved design into the exported Vite app and apply it to the matching route.
     if (project.editorDesign?.pages && Object.keys(project.editorDesign.pages).length) {

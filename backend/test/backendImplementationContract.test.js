@@ -1026,3 +1026,28 @@ test("overall verification status remains partial for unresolved declarations", 
   assert.equal(invalid.valid, false);
   assert.equal(invalid.status, "invalid");
 });
+
+test("optional MongoDB helpers must guard and connect with the same URI", () => {
+  const generationPlan = buildGenerationPlan({
+    project: { prompt: "Build a portfolio with MongoDB data persistence." },
+    requirements: { projectType: "Portfolio", targetAudience: "Clients", pages: ["Home"], features: [], devices: ["Desktop"] },
+  });
+  const source = `
+    import mongoose from "mongoose";
+    function readUri() {
+      return typeof process.env.MONGODB_URI === "string" ? process.env.MONGODB_URI.trim() : "";
+    }
+    export async function connectDatabase() {
+      const uri = readUri();
+      if (!uri) return null;
+      await mongoose.connect(uri);
+    }
+  `;
+  const check = (content) => evaluateBackendCapabilityEvidence({
+    generationPlan, files: [{ path: "backend/src/server.js", content }], backendEntrypoint: "backend/src/server.js",
+  }).valid;
+  assert.equal(check(source), true);
+  assert.equal(check(source.replace("connect(uri)", "connect(other)")), false);
+  assert.equal(check(source.replace("if (!uri) return null;", "")), false);
+  assert.equal(check(source.replace("MONGODB_URI.trim", "OTHER.trim")), false);
+});

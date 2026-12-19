@@ -1282,3 +1282,25 @@ test("responsive safeguards handle selected devices exactly and ignore missing s
   assert.deepEqual(validateFrontendQuality(files, { devices: [] }), []);
   assert.deepEqual(validateFrontendQuality(files), []);
 });
+
+test("named React wrappers expose direct page routes without counting a wildcard as a destination", () => {
+  const { collectFrontendRequestFacts, findRequestedPageCompletionIssues } = require("../src/generation/validators/frontendQualityValidator");
+  const entry = "frontend/src/main.jsx";
+  const files = frontendFiles({
+    main: 'import { StrictMode as Strict } from "react"; import { createRoot } from "react-dom/client"; import App from "./App.jsx"; createRoot(root).render(<Strict><App /></Strict>);',
+    appImports: 'import { Routes, Route } from "react-router-dom"; import Home from "./Home.jsx"; import Events from "./Events.jsx";',
+    app: 'export default function App(){return <Routes><Route path="/" element={<Home/>}/><Route path="/events" element={<Events/>}/><Route path="*" element={<p>Missing</p>}/></Routes>}',
+  });
+  files.push({ path: "frontend/src/Home.jsx", content: "export default function Home(){return <main>Home</main>}" });
+  files.push({ path: "frontend/src/Events.jsx", content: "export default function Events(){return <main>Events</main>}" });
+  const check = (pages) => findRequestedPageCompletionIssues(files, pages, entry, { requirePageEvidence: true });
+  assert.deepEqual(check(["Home", "Events"]), []);
+  assert.equal(check(["Home", "Events", "About"])[0].code, "REQUESTED_PAGE_EVIDENCE_INCONCLUSIVE");
+  assert.equal(collectFrontendRequestFacts(files, entry).complete, true);
+  for (const content of ['fetch("/api/events")', 'import client from "axios"', 'import "./missing.js"', 'const broken = ;']) {
+    const extra = { path: "frontend/src/client.js", content };
+    assert.equal(collectFrontendRequestFacts([...files, extra], entry).complete, false, content);
+  }
+  files[1].content = files[1].content.replace("<Events/>", "<Home/>");
+  assert.equal(check(["Home", "Events"])[0].code, "REQUESTED_PAGE_EVIDENCE_INCONCLUSIVE");
+});
