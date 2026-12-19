@@ -5136,7 +5136,9 @@ function makeStagedFilePayload(providerPayload, manifest, requestedFiles, comple
   const outputContract = `For this Stage B response only, return exactly one JSON object: {"files":[{"path":"exact/requested/path","language":"expected-language","content":"complete file source"}]}. Return exactly these requested paths, in this order: ${JSON.stringify(requestedFiles.map(({ path, language }) => ({ path, language })))}. Do not include other files, project metadata, markdown fences, patches, or explanations. Each file must be complete, non-empty, valid source and fit within ${limits.maxFileBytes} UTF-8 bytes. Preserve the project contract, requirements, package configuration, imports, routes, and asset rules from the shared manifest.${scopeContract}${designImplementationContract}${functionalImplementationContract}${frontendContextContract}${sourceSyntaxContract} ${backendScope ? "" : `${STAGE_B_ASSET_IMPLEMENTATION_CONTRACT} ${STAGE_B_COMPONENT_CSS_CONTRACT}`} For package.json files, the declared runtime dependencies must match the manifest exactly; safe devDependencies or peerDependencies needed by the project are allowed and remain subject to the canonical package safety validator.${declaredIdentityContract} ${backendScope ? "" : "For every requested asset listed in requestedAssets, render it using its exact trustedReference URL in the assigned file; reference IDs and image inputs alone do not render the asset."} ${showcaseContract} ${recovery ? "Targeted recovery: write only this one smaller, concise file, preserve its required behavior and exports, and stay comfortably below the output limit." : ""}`;
   const messages = stagedSystemMessage(
     backendScope ? buildBackendStageMessages(stageBProviderPayload.messages, generationContext) : stageBProviderPayload.messages,
-    outputContract,
+    outputContract + (requestedFiles.some((file) => file.path.endsWith(".css"))
+      ? " Keep stylesheet batches concise. Aim for 3500 CSS tokens using grouped selectors, shared layout utilities and variables. Avoid repeated declarations and long comments. Preserve responsive behavior and all required styles. Keep any requested README short."
+      : ""),
   );
   const user = messages.find((message) => message.role === "user");
   if (!user || !Array.isArray(user.content)) throw new Error("Generation prompt is missing multimodal content parts.");
@@ -5331,6 +5333,7 @@ function validateStagedFileResponse(response, requestedFiles, limits, packageCon
     ? normalizeBackendImplementationContract(response.implementationContract)
     : { present: false, contract: null, diagnostics: [] };
   if (allowImplementationContract && contractResult.diagnostics.length) issues.push("INVALID_IMPLEMENTATION_CONTRACT");
+  const packageDiagnostics = [];
   const readmeRequested = requestedFiles.some((file) => file.path === "README.md");
   const readmeReturned = response.files.some((file) => file?.path === "README.md");
   const missingReadme = allowMissingReadme && readmeRequested && !readmeReturned;
@@ -5367,6 +5370,8 @@ function validateStagedFileResponse(response, requestedFiles, limits, packageCon
             === JSON.stringify(Object.keys(expectedDependencies).sort().map((key) => [key, expectedDependencies[key]]));
         const packageErrors = validatePackageJson(file.content, file.path);
         if (!sameDependencies || packageErrors.length) {
+          packageDiagnostics.push({ code: "PACKAGE_CONFIGURATION_MISMATCH", path: file.path,
+            reason: packageErrors.length ? packageErrors.map((error) => error.code).slice(0, 5).join(", ") : "Dependencies differ from the approved manifest." });
           issues.push("PACKAGE_CONFIGURATION_MISMATCH");
           continue;
         }
@@ -5379,6 +5384,7 @@ function validateStagedFileResponse(response, requestedFiles, limits, packageCon
     issues: [...new Set(issues)],
     files,
     missingReadme,
+    packageDiagnostics,
     implementationContract: contractResult.contract,
     implementationContractPresent: allowImplementationContract && contractResult.present,
     implementationContractDiagnostics: contractResult.diagnostics,
@@ -6783,6 +6789,7 @@ async function generateProjectStaged({ context, providerPayload, fileProviderPay
     if (!checked.valid) {
       const responseDiagnostics = describeStagedFileResponse(response, requestedFiles);
       const validationDiagnostics = [
+        ...(checked.packageDiagnostics || []),
         ...responseDiagnostics.missingFiles.map((path) => ({ code: "MISSING_FILE", path, reason: "Requested file was not returned in the batch." })),
         ...responseDiagnostics.unexpectedFiles.map((path) => ({ code: "UNEXPECTED_FILE", path, reason: "Returned file was not requested for this batch." })),
         ...responseDiagnostics.duplicatedFiles.map((path) => ({ code: "DUPLICATE_FILE", path, reason: "The same file path was returned more than once in the batch." })),

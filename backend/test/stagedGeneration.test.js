@@ -8799,3 +8799,26 @@ test("staged JSON files are parsed before they are accepted", () => {
   assert.equal(result.valid, false);
   assert.ok(result.issues.includes("INVALID_JSON_FILE"));
 });
+
+test("backend packages can seed sample data without relaxing dependency or command checks", () => {
+  const config = manifest().packageConfiguration;
+  function check(command, side = "backend", dependencies = config[side + "Dependencies"]) {
+    const requested = [{ path: side + "/package.json", language: "json" }];
+    const content = JSON.stringify({ name: "store", version: "1.0.0", dependencies, scripts: { seed: command } });
+    return validateStagedFileResponse({ files: [{ ...requested[0], content }] }, requested, { maxFileBytes: 4096 }, config);
+  }
+
+  const seed = "node --env-file-if-exists=../.env src/seed.js";
+  assert.equal(check(seed).valid, true);
+  assert.equal(check("node src/seed.js").valid, true);
+  assert.equal(check(seed, "frontend").valid, false);
+  assert.equal(check(seed, "backend", { express: "^4.0.0" }).valid, false);
+  for (const command of ["node ../seed.js", "node src/seed.js && other", "node src/other.js", "node -e bad", "node src/seed.js --force"]) {
+    const result = check(command);
+    assert.equal(result.valid, false);
+    assert.ok(result.issues.includes("PACKAGE_CONFIGURATION_MISMATCH"));
+    assert.equal(result.packageDiagnostics[0].path, "backend/package.json");
+    assert.match(result.packageDiagnostics[0].reason, /UNSAFE_SCRIPT_NAME/);
+    assert.ok(!JSON.stringify(result.packageDiagnostics).includes(command));
+  }
+});
