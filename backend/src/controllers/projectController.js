@@ -13,6 +13,7 @@ const {
   persistGenerationRunTerminal,
   listGenerationRuns,
 } = require("../services/generationRunService");
+const { getPreviewInteractionManifestForVerification } = require("../generation/contracts/previewInteractionManifest");
 const {
   hashGeneratedFiles,
   schedulePostGenerationVerification: schedulePostGenerationVerificationImpl,
@@ -27,6 +28,7 @@ const {
   generateProject,
   ProjectGenerationError,
   getGenerationBudgetMs,
+  createFinalizationAccounting,
   runGenerationPhase,
   logGenerationDiagnostic: logGenerationDiagnosticImpl,
 } = require("../services/projectGenerationService");
@@ -137,23 +139,172 @@ const logControllerGenerationDiagnostic = ({
   }
 };
 
-const persistGenerationRunTerminalBestEffort = (details) => {
+const controllerMonotonicNow = () => Number(process.hrtime.bigint()) / 1e6;
+
+const controllerOperationOutcome = (error) => error?.code === "GENERATION_CANCELLED"
+  ? "cancelled"
+  : error?.code === "GENERATION_BUDGET_EXHAUSTED"
+    ? "budget-exhausted"
+    : "failure";
+
+const startControllerOperationTiming = ({
+  generationId,
+  projectId,
+  phase,
+  strategy,
+  deadlineAt,
+  configuredBudgetMs,
+  diagnosticSink,
+}) => {
+  const startedAt = controllerMonotonicNow();
+  logControllerGenerationDiagnostic({
+    generationId,
+    projectId,
+    phase,
+    event: "start",
+    strategy,
+    remainingBudgetMs: Number.isFinite(deadlineAt) ? deadlineAt - Date.now() : null,
+    configuredBudgetMs,
+    hardDeadlineAt: deadlineAt,
+    diagnosticSink,
+  });
+  let finished = false;
+  return (outcome = "success", errorCode = null) => {
+    if (finished) return;
+    finished = true;
+    logControllerGenerationDiagnostic({
+      generationId,
+      projectId,
+      phase,
+      event: "end",
+      strategy,
+      durationMs: Math.max(0, Math.round(controllerMonotonicNow() - startedAt)),
+      remainingBudgetMs: Number.isFinite(deadlineAt) ? deadlineAt - Date.now() : null,
+      configuredBudgetMs,
+      hardDeadlineAt: deadlineAt,
+      outcome,
+      errorCode,
+      diagnosticSink,
+    });
+  };
+};
+
+const runControllerTimedOperation = async (options, operation) => {
+  const finish = startControllerOperationTiming(options);
   try {
-    return Promise.resolve(persistGenerationRunTerminal(details)).catch(() => {
+    const result = await operation();
+    finish("success");
+    return result;
+  } catch (error) {
+    finish(controllerOperationOutcome(error), error?.code || null);
+    throw error;
+  }
+};
+
+const runControllerTimedSyncOperation = (options, operation) => {
+  const finish = startControllerOperationTiming(options);
+  try {
+    const result = operation();
+    finish("success");
+    return result;
+  } catch (error) {
+    finish(controllerOperationOutcome(error), error?.code || null);
+    throw error;
+  }
+};
+
+const recordFinalizationAccounting = ({
+  generationId,
+  projectId,
+  strategy,
+  deadlineAt,
+  configuredBudgetMs,
+  diagnosticSink,
+  outcome = "success",
+  failedPhase = null,
+  completedPhases = [],
+  candidateAvailable = false,
+}) => {
+  try {
+    const accounting = createFinalizationAccounting({ deadlineAt });
+    const completed = new Set(Array.isArray(completedPhases) ? completedPhases : []);
+    const boundedCompletedCount = accounting.mandatoryPhases.filter((phase) => completed.has(phase)).length;
+    const boundedOutcome = ["success", "failure", "cancelled", "budget-exhausted"].includes(outcome)
+      ? outcome
+      : "failure";
+    logGenerationDiagnostic({
+      kind: "budget",
+      generationId,
+      projectId,
+      phase: "finalization-accounting",
+      event: "reserve",
+      scope: "finalization",
+      strategy,
+      outcome: boundedOutcome,
+      decision: "accounting-only",
+      remainingBudgetMs: accounting.remainingBudgetMs,
+      configuredBudgetMs,
+      hardDeadlineAt: deadlineAt,
+      requiredBudgetMs: accounting.reserveHypothesisMs,
+      finalizationReserveHypothesisMs: accounting.reserveHypothesisMs,
+      finalizationMandatoryPhaseCount: accounting.mandatoryPhases.length,
+      finalizationCompletedPhaseCount: boundedCompletedCount,
+      finalizationRemainingPhaseCount: Math.max(0, accounting.mandatoryPhases.length - boundedCompletedCount),
+      finalizationFailedPhase: typeof failedPhase === "string" ? failedPhase : null,
+      finalizationCandidateAvailable: candidateAvailable === true,
+      finalizationAccountingPath: boundedOutcome,
+      optionalWorkAllowed: accounting.optionalWorkAllowed,
+    }, diagnosticSink);
+    return accounting;
+  } catch {
+    return null;
+  }
+};
+
+const persistGenerationRunTerminalBestEffort = (details) => {
+  const finishTiming = startControllerOperationTiming({
+    generationId: details?.generationId,
+    projectId: details?.projectId,
+    phase: "generation-run-terminal-persistence",
+    strategy: details?.kind === "follow-up" ? "follow-up" : "initial",
+    deadlineAt: details?.deadlineAt,
+    configuredBudgetMs: details?.configuredBudgetMs,
+    diagnosticSink: details?.collector,
+  });
+  const finish = (result, errorCode = null) => {
+    finishTiming(result === false ? "failure" : "success", errorCode);
+    return result;
+  };
+  try {
+    if (!details?.previewInteractionManifest) {
+      return Promise.resolve(persistGenerationRunTerminal(details)).then((result) => finish(result), (error) => {
+        console.error("Generation run diagnostic persistence failed:", JSON.stringify({
+          generationId: details?.generationId,
+          phase: "terminal",
+          errorCategory: "persistence_failure",
+        }));
+        return finish(false, error?.code || "GENERATION_RUN_PERSISTENCE_FAILED");
+      });
+    }
+    return Promise.resolve(persistGenerationRunTerminal(details)).then((persisted) => {
+      if (persisted !== false) return finish(persisted);
+      return persistGenerationRunTerminal({ ...details, previewInteractionManifest: null })
+        .then((fallback) => finish(fallback), (error) => finish(false, error?.code || "GENERATION_RUN_PERSISTENCE_FAILED"));
+    }).catch((error) => {
       console.error("Generation run diagnostic persistence failed:", JSON.stringify({
         generationId: details?.generationId,
         phase: "terminal",
         errorCategory: "persistence_failure",
       }));
-      return false;
+      return finish(false, error?.code || "GENERATION_RUN_PERSISTENCE_FAILED");
     });
-  } catch {
+  } catch (error) {
     console.error("Generation run diagnostic persistence failed:", JSON.stringify({
       generationId: details?.generationId,
       phase: "terminal",
       errorCategory: "persistence_failure",
     }));
-    return Promise.resolve(false);
+    return Promise.resolve(finish(false, error?.code || "GENERATION_RUN_PERSISTENCE_FAILED"));
   }
 };
 
@@ -869,28 +1020,42 @@ const generateProjectForUser = async (req, res) => {
 
   let claimedProject;
   let postGenerationVerification = null;
+  let previewInteractionManifest = null;
   let generationStage = "load-project";
+  const finalizationProgress = {
+    completedPhases: new Set(),
+    candidateAvailable: false,
+    failedPhase: null,
+  };
+  const controllerTiming = {
+    generationId,
+    projectId: id,
+    strategy: "initial",
+    deadlineAt: generationDeadlineAt,
+    configuredBudgetMs: configuredGenerationBudgetMs,
+    diagnosticSink: diagnosticCollector,
+  };
   try {
-    const project = await Project.findOne({ _id: id, user: req.userId });
+    const project = await runControllerTimedOperation({ ...controllerTiming, phase: "pre-claim-project-load" }, () => Project.findOne({ _id: id, user: req.userId }));
     if (!project) return res.status(404).json({ success: false, message: "Project not found." });
-    const generationUser = await User.findById(req.userId).select("userType");
+    const generationUser = await runControllerTimedOperation({ ...controllerTiming, phase: "pre-claim-user-load" }, () => User.findById(req.userId).select("userType"));
     if (!generationUser?.userType) {
       return res.status(403).json({ success: false, message: "A valid user persona is required before generating a project." });
     }
     if (!project.prompt?.trim()) {
       return res.status(400).json({ success: false, message: "Add a project prompt before generating." });
     }
-    const checkedRequirements = validateProjectRequirements(project, {
+    const checkedRequirements = runControllerTimedSyncOperation({ ...controllerTiming, phase: "requirements-validation" }, () => validateProjectRequirements(project, {
       allowLegacyEmptyAssets: project.assetsSkipped == null
         && ["ready", "completed"].includes(project.generationStatus),
       allowLegacyEmptyNotes: project.noAdditionalNotes == null
         && ["ready", "completed"].includes(project.generationStatus),
       requireInspiration: true,
-    });
+    }));
     if (!checkedRequirements.valid) return requirementsValidationResponse(res, checkedRequirements);
     generationStage = "claim-generation";
     const staleBefore = new Date(Date.now() - GENERATION_LEASE_MS);
-    claimedProject = await Project.findOneAndUpdate(
+    claimedProject = await runControllerTimedOperation({ ...controllerTiming, phase: "project-claim" }, () => Project.findOneAndUpdate(
       {
         _id: id,
         user: req.userId,
@@ -902,19 +1067,22 @@ const generateProjectForUser = async (req, res) => {
       },
       { $set: { generationStatus: "generating", generationError: "", generationStartedAt: new Date(), generationRunId: generationId, generationClientRequestId: clientRequestId, generationCancellationRequested: false } },
       { new: true }
-    );
+    ));
     if (!claimedProject) {
       return res.status(409).json({ success: false, code: "GENERATION_IN_PROGRESS", requestId: generationId, message: "This project is already generating." });
     }
     activeGenerationControllers.set(generationControllerKey(id, clientRequestId), { controller: clientAbortController, generationId });
 
-    persistGenerationRunStart({
+    const generationRunStartTiming = startControllerOperationTiming({ ...controllerTiming, phase: "generation-run-start" });
+    Promise.resolve(persistGenerationRunStart({
       collector: diagnosticCollector,
       generationId,
       projectId: id,
       userId: req.userId,
       kind: "initial",
-    }).catch(() => false);
+      deadlineAt: generationDeadlineAt,
+      configuredBudgetMs: configuredGenerationBudgetMs,
+    })).then((result) => generationRunStartTiming(result === false ? "failure" : "success"), (error) => generationRunStartTiming("failure", error?.code || "GENERATION_RUN_PERSISTENCE_FAILED")).catch(() => {});
 
     generationStage = "build-context";
     const context = await runGenerationPhase({ generationId, phase: "context-construction", deadlineAt: generationDeadlineAt, diagnosticSink: diagnosticCollector }, () => buildProjectGenerationContext(claimedProject, {
@@ -923,6 +1091,8 @@ const generateProjectForUser = async (req, res) => {
     }));
     generationStage = "provider-generation";
     const result = await generateProject(context, { generationId, deadlineAt: generationDeadlineAt, signal: clientAbortController.signal, diagnosticSink: diagnosticCollector });
+    finalizationProgress.candidateAvailable = true;
+    finalizationProgress.completedPhases.add("candidate-validation-integration");
     if (clientAbortController.signal.aborted) {
       throw new ProjectGenerationError("Generation was cancelled because the client disconnected.", "GENERATION_CANCELLED", { generationId, stage: "provider-network" });
     }
@@ -936,13 +1106,14 @@ const generateProjectForUser = async (req, res) => {
     if (clientAbortController.signal.aborted) {
       throw new ProjectGenerationError("Generation was cancelled because the client disconnected.", "GENERATION_CANCELLED", { generationId, stage: "frontend-buildability" });
     }
+    finalizationProgress.completedPhases.add("frontend-buildability");
     const generationStateQuery = Project.findOne({
       _id: id,
       user: req.userId,
       generationStatus: "generating",
       generationRunId: generationId,
     });
-    const generationState = await (typeof generationStateQuery?.select === "function"
+    const generationState = await runControllerTimedOperation({ ...controllerTiming, phase: "lease-cancellation-check" }, () => typeof generationStateQuery?.select === "function"
       ? generationStateQuery.select("+generationRunId +generationCancellationRequested")
       : generationStateQuery);
     if (generationState?.generationCancellationRequested === true) {
@@ -953,11 +1124,12 @@ const generateProjectForUser = async (req, res) => {
       generationRunFinalOutcome = { errorCode: "GENERATION_SUPERSEDED", phase: "completion-authorization" };
       return res.status(409).json({ success: false, code: "GENERATION_SUPERSEDED", requestId: generationId, message: "A newer generation attempt replaced this one. Refresh the project before retrying." });
     }
+    finalizationProgress.completedPhases.add("lease-cancellation-check");
     generationStage = "persist-generated-project";
     const acceptedDesignArtifact = normalizePersistedDesignArtifact({ value: result.designArtifact, context });
     assertPersistenceDeadline(generationDeadlineAt, generationId, "project-persistence");
     generationStage = "completion-authorization";
-    const completionAuthorization = authorizeCompletion({
+    const completionAuthorization = runControllerTimedSyncOperation({ ...controllerTiming, phase: "completion-authorization" }, () => authorizeCompletion({
       ...(result.completionAuthorizationInput || {}),
       buildability: { status: "passed", valid: true, result: buildabilityResult },
       persistence: {
@@ -967,7 +1139,7 @@ const generateProjectForUser = async (req, res) => {
         cancellationRequested: generationState.generationCancellationRequested === true,
         deadlineValid: generationDeadlineAt > Date.now(),
       },
-    });
+    }));
     if (!completionAuthorization.authorized) {
       throw new ProjectGenerationError(
         "The generated project did not receive completion authorization. The previous project remains unchanged.",
@@ -998,31 +1170,62 @@ const generateProjectForUser = async (req, res) => {
       generationRunFinalOutcome = { errorCode: "GENERATION_SUPERSEDED", phase: "project-persistence" };
       return res.status(409).json({ success: false, code: "GENERATION_SUPERSEDED", requestId: generationId, message: "A newer generation attempt replaced this one. Refresh the project before retrying." });
     }
+    finalizationProgress.completedPhases.add("project-persistence");
+
+    if (result.previewInteractionManifest) {
+      const manifestCheck = getPreviewInteractionManifestForVerification({
+        manifest: result.previewInteractionManifest,
+        projectId: String(id),
+        generationId,
+        userId: String(req.userId),
+        generatedFilesHash: hashGeneratedFiles(persistedProject.generatedFiles),
+      });
+      if (manifestCheck.valid) previewInteractionManifest = manifestCheck.value;
+    }
 
     postGenerationVerification = {
       projectId: id,
       userId: req.userId,
       generationId,
       generatedFilesHash: hashGeneratedFiles(persistedProject.generatedFiles),
+      ...(previewInteractionManifest ? { previewInteractionManifest } : {}),
     };
 
     generationRunStatus = "completed";
-    return res.status(200).json({
+    const finishResponseTiming = startControllerOperationTiming({
+      generationId,
+      projectId: id,
+      phase: "response-preparation",
+      strategy: "initial",
+      deadlineAt: generationDeadlineAt,
+      configuredBudgetMs: configuredGenerationBudgetMs,
+      diagnosticSink: diagnosticCollector,
+    });
+    const response = res.status(200).json({
       success: true,
       project: persistedProject,
       generation: result.generationMetadata,
     });
+    finishResponseTiming("success");
+    finalizationProgress.completedPhases.add("response-preparation");
+    return response;
   } catch (error) {
     const failure = getGenerationFailureResponse(error);
     const expected = error instanceof ProjectGenerationError
       || error?.name === "ProjectGenerationContextError";
     if (claimedProject) {
+      const failurePersistenceTiming = startControllerOperationTiming({
+        ...controllerTiming,
+        phase: "failure-status-persistence",
+      });
       try {
         await Project.updateOne(
           { _id: id, user: req.userId, generationStatus: "generating", generationRunId: generationId },
           { $set: { generationStatus: "failed", generationError: failure.message, generationStartedAt: null, generationRunId: "", generationClientRequestId: "", generationCancellationRequested: false } }
         );
+        failurePersistenceTiming("success");
       } catch (persistError) {
+        failurePersistenceTiming(controllerOperationOutcome(persistError), persistError?.code || "FAILURE_STATUS_PERSISTENCE_FAILED");
         console.error("Unable to persist failed project generation status:", JSON.stringify(
           buildGenerationDiagnostic(persistError, { stage: "persist-failure-status", status: 500 }),
         ));
@@ -1031,13 +1234,26 @@ const generateProjectForUser = async (req, res) => {
     if (!error.generationId) error.generationId = generationId;
     generationRunStatus = error?.code === "GENERATION_CANCELLED" ? "cancelled" : "failed";
     generationRunFinalOutcome = generationRunOutcome(error, generationStage);
+    finalizationProgress.failedPhase = generationRunFinalOutcome.phase || generationStage;
     console.error("Project generation failed:", JSON.stringify(buildGenerationDiagnostic(error, {
       stage: generationStage,
       status: failure.status,
       expected,
     })));
     if (res.destroyed || res.writableEnded) return;
-    return res.status(failure.status).json({ success: false, code: failure.code, requestId: generationId, message: failure.message, taskStatus: failure.code === "GENERATION_CANCELLED" ? "cancelled" : "failed" });
+    const failureResponseTiming = startControllerOperationTiming({
+      ...controllerTiming,
+      phase: "failure-response-preparation",
+    });
+    try {
+      const response = res.status(failure.status).json({ success: false, code: failure.code, requestId: generationId, message: failure.message, taskStatus: failure.code === "GENERATION_CANCELLED" ? "cancelled" : "failed" });
+      failureResponseTiming("success");
+      finalizationProgress.completedPhases.add("response-preparation");
+      return response;
+    } catch (responseError) {
+      failureResponseTiming(controllerOperationOutcome(responseError), responseError?.code || "FAILURE_RESPONSE_PREPARATION_FAILED");
+      throw responseError;
+    }
   } finally {
     logControllerGenerationDiagnostic({
       generationId,
@@ -1053,6 +1269,25 @@ const generateProjectForUser = async (req, res) => {
       outcome: clientAbortController.signal.aborted ? "cancelled" : (res.statusCode >= 400 ? "failure" : "success"),
       diagnosticSink: diagnosticCollector,
     });
+    const finalizationOutcome = generationRunStatus === "completed"
+      ? "success"
+      : generationRunStatus === "cancelled"
+        ? "cancelled"
+        : generationRunFinalOutcome.errorCode === "GENERATION_BUDGET_EXHAUSTED"
+          ? "budget-exhausted"
+          : "failure";
+    recordFinalizationAccounting({
+      generationId,
+      projectId: id,
+      strategy: "initial",
+      deadlineAt: generationDeadlineAt,
+      configuredBudgetMs: configuredGenerationBudgetMs,
+      diagnosticSink: diagnosticCollector,
+      outcome: finalizationOutcome,
+      failedPhase: finalizationProgress.failedPhase || (finalizationOutcome === "success" ? null : generationStage),
+      completedPhases: [...finalizationProgress.completedPhases],
+      candidateAvailable: finalizationProgress.candidateAvailable,
+    });
     if (claimedProject && generationRunStatus) {
       const terminalPersistence = persistGenerationRunTerminalBestEffort({
         collector: diagnosticCollector,
@@ -1062,6 +1297,9 @@ const generateProjectForUser = async (req, res) => {
         kind: "initial",
         status: generationRunStatus,
         finalOutcome: generationRunFinalOutcome,
+        deadlineAt: generationDeadlineAt,
+        configuredBudgetMs: configuredGenerationBudgetMs,
+        ...(previewInteractionManifest ? { previewInteractionManifest } : {}),
       });
       if (postGenerationVerification && generationRunStatus === "completed") {
         Promise.resolve(terminalPersistence).then(() => {
@@ -1156,10 +1394,23 @@ const followUpProject = async (req, res) => {
 
   let claimedProject;
   let postGenerationVerification = null;
+  const finalizationProgress = {
+    completedPhases: new Set(),
+    candidateAvailable: false,
+    failedPhase: null,
+  };
+  const controllerTiming = {
+    generationId,
+    projectId: id,
+    strategy: "follow-up",
+    deadlineAt: followUpDeadlineAt,
+    configuredBudgetMs: followUpConfiguredBudgetMs,
+    diagnosticSink: diagnosticCollector,
+  };
   try {
-    const user = await User.findById(req.userId).select("userType");
+    const user = await runControllerTimedOperation({ ...controllerTiming, phase: "pre-claim-user-load" }, () => User.findById(req.userId).select("userType"));
     if (!user?.userType) return res.status(403).json({ success: false, message: "A valid user persona is required before editing a project." });
-    const currentProject = await Project.findOne({ _id: id, user: req.userId });
+    const currentProject = await runControllerTimedOperation({ ...controllerTiming, phase: "pre-claim-project-load" }, () => Project.findOne({ _id: id, user: req.userId }));
     if (!currentProject) return res.status(404).json({ success: false, message: "Project not found." });
     const staleBefore = new Date(Date.now() - GENERATION_LEASE_MS);
     const staleGenerating = currentProject.generationStatus === "generating"
@@ -1181,7 +1432,7 @@ const followUpProject = async (req, res) => {
       return res.status(413).json({ success: false, code: "FOLLOW_UP_CONTEXT_TOO_LARGE", message: "This project's generated files are too large to safely prepare for another AI change." });
     }
     const userMessage = { role: "user", content: instruction, status: "pending", deliveryStatus: "sent", clientMessageId: clientRequestId };
-    claimedProject = await Project.findOneAndUpdate(
+    claimedProject = await runControllerTimedOperation({ ...controllerTiming, phase: "project-claim" }, () => Project.findOneAndUpdate(
       {
         _id: id,
         user: req.userId,
@@ -1193,16 +1444,19 @@ const followUpProject = async (req, res) => {
       },
       { $set: { generationStatus: "generating", generationError: "", generationStartedAt: new Date(), generationRunId: generationId, generationClientRequestId: clientRequestId, generationCancellationRequested: false }, $push: { conversation: userMessage } },
       { new: true },
-    );
+    ));
     if (!claimedProject) return res.status(409).json({ success: false, code: "GENERATION_IN_PROGRESS", message: "This project is already receiving an AI change. Refresh and try again." });
     activeGenerationControllers.set(generationControllerKey(id, clientRequestId), { controller: clientAbortController, generationId });
-    persistGenerationRunStart({
+    const generationRunStartTiming = startControllerOperationTiming({ ...controllerTiming, phase: "generation-run-start" });
+    Promise.resolve(persistGenerationRunStart({
       collector: diagnosticCollector,
       generationId,
       projectId: id,
       userId: req.userId,
       kind: "follow-up",
-    }).catch(() => false);
+      deadlineAt: followUpDeadlineAt,
+      configuredBudgetMs: followUpConfiguredBudgetMs,
+    })).then((result) => generationRunStartTiming(result === false ? "failure" : "success"), (error) => generationRunStartTiming("failure", error?.code || "GENERATION_RUN_PERSISTENCE_FAILED")).catch(() => {});
     if (staleMessageReference) {
       const staleMessageFilter = staleMessageReference.clientMessageId
         ? { "message.clientMessageId": staleMessageReference.clientMessageId }
@@ -1223,10 +1477,13 @@ const followUpProject = async (req, res) => {
       followUpInstruction: instruction,
     }));
     const result = await generateProject(context, { generationId, deadlineAt: followUpDeadlineAt, signal: clientAbortController.signal, isFollowUp: true, diagnosticSink: diagnosticCollector });
+    finalizationProgress.candidateAvailable = true;
+    finalizationProgress.completedPhases.add("candidate-validation-integration");
     if (clientAbortController.signal.aborted) {
       throw new ProjectGenerationError("Generation was cancelled because the client disconnected.", "GENERATION_CANCELLED", { generationId, stage: "provider-network" });
     }
     validateFollowUpFilePreservation(claimedProject.generatedFiles, result.generatedFiles);
+    finalizationProgress.completedPhases.add("lease-cancellation-check");
     generationStage = "follow-up-frontend-buildability";
     await runGenerationPhase({ generationId, phase: "frontend-buildability", deadlineAt: followUpDeadlineAt, diagnosticSink: diagnosticCollector }, () => checkFrontendBuildability(result.generatedFiles, {
       frontendEntrypoint: result.generationMetadata?.entrypoints?.frontend,
@@ -1234,6 +1491,7 @@ const followUpProject = async (req, res) => {
       signal: clientAbortController.signal,
       diagnosticSink: diagnosticCollector,
     }));
+    finalizationProgress.completedPhases.add("frontend-buildability");
     const followUpLayoutIslands = resolveFollowUpLayoutIslands(claimedProject.layoutIslands, result);
     const assistantMessage = {
       role: "assistant",
@@ -1276,6 +1534,7 @@ const followUpProject = async (req, res) => {
       generationRunFinalOutcome = { errorCode: "GENERATION_SUPERSEDED", phase: "follow-up-project-persistence" };
       return res.status(409).json({ success: false, code: "GENERATION_SUPERSEDED", message: "A newer generation attempt replaced this one. Refresh the project before retrying." });
     }
+    finalizationProgress.completedPhases.add("project-persistence");
     postGenerationVerification = {
       projectId: id,
       userId: req.userId,
@@ -1283,24 +1542,47 @@ const followUpProject = async (req, res) => {
       generatedFilesHash: hashGeneratedFiles(persistedProject.generatedFiles),
     };
     generationRunStatus = "completed";
-    return res.status(200).json({ success: true, project: persistedProject, message: assistantMessage, deliveryStatus: "sent", taskStatus: "completed", verification });
+    const finishResponseTiming = startControllerOperationTiming({ ...controllerTiming, phase: "response-preparation" });
+    const response = res.status(200).json({ success: true, project: persistedProject, message: assistantMessage, deliveryStatus: "sent", taskStatus: "completed", verification });
+    finishResponseTiming("success");
+    finalizationProgress.completedPhases.add("response-preparation");
+    return response;
   } catch (error) {
     const failure = getGenerationFailureResponse(error);
     if (claimedProject) {
+      const failurePersistenceTiming = startControllerOperationTiming({
+        ...controllerTiming,
+        phase: "failure-status-persistence",
+      });
       try {
         await Project.updateOne(
           { _id: id, user: req.userId, generationStatus: "generating", generationRunId: generationId },
           { $set: { generationStatus: "failed", generationError: failure.message, generationStartedAt: null, generationRunId: "", generationClientRequestId: "", generationCancellationRequested: false, "conversation.$[message].status": "failed", "conversation.$[message].deliveryStatus": "sent", "conversation.$[message].error": failure.message } },
           { arrayFilters: [{ "message.role": "user", "message.clientMessageId": clientRequestId, "message.status": "pending" }] },
         );
+        failurePersistenceTiming("success");
       } catch (persistError) {
+        failurePersistenceTiming(controllerOperationOutcome(persistError), persistError?.code || "FAILURE_STATUS_PERSISTENCE_FAILED");
         console.error("Unable to persist failed follow-up status:", persistError.message);
       }
     }
     generationRunStatus = error?.code === "GENERATION_CANCELLED" ? "cancelled" : "failed";
     generationRunFinalOutcome = generationRunOutcome(error, "follow-up-generation");
+    finalizationProgress.failedPhase = generationRunFinalOutcome.phase || "follow-up-generation";
     console.error("Project follow-up failed:", error.message);
-    return res.status(failure.status).json({ success: false, code: failure.code, requestId: generationId, message: failure.message, deliveryStatus: claimedProject ? "sent" : "failed", taskStatus: failure.code === "GENERATION_CANCELLED" ? "cancelled" : "failed" });
+    const failureResponseTiming = startControllerOperationTiming({
+      ...controllerTiming,
+      phase: "failure-response-preparation",
+    });
+    try {
+      const response = res.status(failure.status).json({ success: false, code: failure.code, requestId: generationId, message: failure.message, deliveryStatus: claimedProject ? "sent" : "failed", taskStatus: failure.code === "GENERATION_CANCELLED" ? "cancelled" : "failed" });
+      failureResponseTiming("success");
+      finalizationProgress.completedPhases.add("response-preparation");
+      return response;
+    } catch (responseError) {
+      failureResponseTiming(controllerOperationOutcome(responseError), responseError?.code || "FAILURE_RESPONSE_PREPARATION_FAILED");
+      throw responseError;
+    }
   } finally {
     logControllerGenerationDiagnostic({
       generationId,
@@ -1315,6 +1597,25 @@ const followUpProject = async (req, res) => {
       outcome: res.statusCode >= 400 ? "failure" : "success",
       diagnosticSink: diagnosticCollector,
     });
+    const finalizationOutcome = generationRunStatus === "completed"
+      ? "success"
+      : generationRunStatus === "cancelled"
+        ? "cancelled"
+        : generationRunFinalOutcome.errorCode === "GENERATION_BUDGET_EXHAUSTED"
+          ? "budget-exhausted"
+          : "failure";
+    recordFinalizationAccounting({
+      generationId,
+      projectId: id,
+      strategy: "follow-up",
+      deadlineAt: followUpDeadlineAt,
+      configuredBudgetMs: followUpConfiguredBudgetMs,
+      diagnosticSink: diagnosticCollector,
+      outcome: finalizationOutcome,
+      failedPhase: finalizationProgress.failedPhase || (finalizationOutcome === "success" ? null : "follow-up-generation"),
+      completedPhases: [...finalizationProgress.completedPhases],
+      candidateAvailable: finalizationProgress.candidateAvailable,
+    });
     if (claimedProject && generationRunStatus) {
       const terminalPersistence = persistGenerationRunTerminalBestEffort({
         collector: diagnosticCollector,
@@ -1324,6 +1625,8 @@ const followUpProject = async (req, res) => {
         kind: "follow-up",
         status: generationRunStatus,
         finalOutcome: generationRunFinalOutcome,
+        deadlineAt: followUpDeadlineAt,
+        configuredBudgetMs: followUpConfiguredBudgetMs,
       });
       if (postGenerationVerification && generationRunStatus === "completed") {
         Promise.resolve(terminalPersistence).then(() => {

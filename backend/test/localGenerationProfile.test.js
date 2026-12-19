@@ -106,6 +106,25 @@ test("provider requests remain capped at 240 seconds", () => {
   });
 });
 
+test("finalization accounting is explicit, bounded, and not an admission override", () => {
+  const accounting = generationService.createFinalizationAccounting({ deadlineAt: 270000, now: 230000 });
+  assert.equal(accounting.version, 1);
+  assert.equal(accounting.reserveHypothesisMs, 40000);
+  assert.equal(accounting.remainingBudgetMs, 40000);
+  assert.deepEqual(accounting.mandatoryPhases, [
+    "candidate-validation-integration",
+    "frontend-buildability",
+    "lease-cancellation-check",
+    "project-persistence",
+    "generation-run-terminal-persistence",
+    "response-preparation",
+  ]);
+  assert.deepEqual(accounting.optionalPhases, ["quality-repair", "advisory-review", "post-repair-review"]);
+  assert.equal(accounting.optionalWorkAllowed, false);
+  assert.equal(accounting.admissionEnforced, false);
+  assert.equal(generationService.DEFAULT_GENERATION_BUDGET_MS, generationConfig.DEFAULT_GENERATION_BUDGET_MS);
+});
+
 test("timeout lower-bound estimation preserves a 420-second observation", () => {
   withTarget("local", () => withEnvironment({
     GENERATION_RUNTIME_PROFILE: "local-extended",
@@ -164,6 +183,29 @@ test("generation diagnostics and schema preserve 420-second timer values", () =>
     diagnostics: { events: [event] },
   });
   assert.equal(run.validateSync(), undefined);
+});
+
+test("sanitized timing diagnostics retain bounded timeout and finalization fields only", () => {
+  const event = sanitizeEvent({
+    kind: "provider",
+    phase: "staged-file-generation",
+    event: "end",
+    scope: "provider-attempt",
+    durationMs: 25,
+    remainingBudgetMs: 1234,
+    effectiveRequestTimeoutMs: 90000,
+    finalizationReserveHypothesisMs: 40000,
+    finalizationMandatoryPhaseCount: 6,
+    optionalWorkAllowed: false,
+    prompt: "do not persist this",
+    generatedSource: "secret source",
+  });
+  assert.equal(event.effectiveRequestTimeoutMs, 90000);
+  assert.equal(event.finalizationReserveHypothesisMs, 40000);
+  assert.equal(event.finalizationMandatoryPhaseCount, 6);
+  assert.equal(event.optionalWorkAllowed, false);
+  assert.equal(Object.prototype.hasOwnProperty.call(event, "prompt"), false);
+  assert.equal(Object.prototype.hasOwnProperty.call(event, "generatedSource"), false);
 });
 
 test("local server timeout policy is bounded and Vercel remains at 300 seconds", () => {

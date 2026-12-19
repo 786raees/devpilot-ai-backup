@@ -44,6 +44,9 @@ const MAX_STAGED_MANIFEST_CORRECTION_SUMMARY = 320;
 const MAX_UNKNOWN_FILE_DEPENDENCY_DIAGNOSTICS = 12;
 const MAX_MANIFEST_OWNERSHIP_SUMMARY_ENTRIES = 64;
 const MAX_MANIFEST_OWNERSHIP_SUMMARY_ITEMS = 12;
+const MAX_PREVIEW_INTERACTION_SECTIONS = 32;
+const MAX_PREVIEW_INTERACTION_NAVIGATION = 32;
+const MAX_PREVIEW_INTERACTION_ACTIONS = 2;
 
 const unknownFileDependencyDiagnosticSchema = new mongoose.Schema({
   path: { type: String, trim: true, maxlength: MAX_PATH_LENGTH, required: true },
@@ -159,6 +162,56 @@ const manifestOwnershipSummarySchema = new mongoose.Schema({
   summaryTruncated: { type: Boolean, default: null },
 }, { _id: false, strict: true });
 
+const previewInteractionManifestSchema = new mongoose.Schema({
+  version: { type: Number, enum: [1], required: true },
+  projectId: { type: String, trim: true, maxlength: 180, required: true },
+  generationId: { type: String, trim: true, maxlength: 180, required: true },
+  userId: { type: String, trim: true, maxlength: 180, required: true },
+  generatedFilesHash: { type: String, trim: true, maxlength: 64, required: true },
+  viewports: {
+    type: [{ type: String, enum: ["Desktop", "Mobile"] }],
+    required: true,
+    validate: [(items) => items.length === 2 && items[0] === "Desktop" && items[1] === "Mobile", "Preview interaction manifest requires Desktop and Mobile viewports."],
+  },
+  sections: {
+    type: [{
+      id: { type: String, trim: true, maxlength: 180, required: true },
+      pageId: { type: String, trim: true, maxlength: 180, required: true },
+      route: { type: String, trim: true, maxlength: 180, required: true },
+      anchorId: { type: String, trim: true, maxlength: 180, required: true },
+      required: { type: Boolean, required: true },
+    }],
+    default: [],
+    validate: [(items) => items.length <= MAX_PREVIEW_INTERACTION_SECTIONS, "Too many preview interaction sections."],
+  },
+  navigation: {
+    type: [{
+      id: { type: String, trim: true, maxlength: 180, required: true },
+      fromRoute: { type: String, trim: true, maxlength: 180, required: true },
+      target: { type: String, trim: true, maxlength: 180, required: true },
+      kind: { type: String, enum: ["route", "hash"], required: true },
+    }],
+    default: [],
+    validate: [(items) => items.length <= MAX_PREVIEW_INTERACTION_NAVIGATION, "Too many preview interaction navigation assertions."],
+  },
+  actions: {
+    type: [{
+      id: { type: String, trim: true, maxlength: 180, required: true },
+      kind: { type: String, enum: ["primary-cta", "local-form"], required: true },
+      locator: {
+        type: { type: String, enum: ["id"], required: true },
+        value: { type: String, trim: true, maxlength: 180, required: true },
+      },
+      expectedOutcome: {
+        type: { type: String, enum: ["visible-state", "navigation", "form-state"], required: true },
+        value: { type: String, trim: true, maxlength: 180, required: true },
+      },
+    }],
+    default: [],
+    validate: [(items) => items.length <= MAX_PREVIEW_INTERACTION_ACTIONS, "Too many preview interaction actions."],
+  },
+}, { _id: false, strict: true });
+
 const diagnosticEventSchema = new mongoose.Schema({
   kind: { type: String, enum: ["stage", "provider", "batch", "validation", "budget", "controller", "unknown"], required: true },
   phase: boundedString(64),
@@ -172,6 +225,15 @@ const diagnosticEventSchema = new mongoose.Schema({
   remainingBudgetBeforeMs: { type: Number, min: -MAX_BUDGET_DIAGNOSTIC_MS, max: MAX_BUDGET_DIAGNOSTIC_MS, default: null },
   remainingBudgetAfterMs: { type: Number, min: -MAX_BUDGET_DIAGNOSTIC_MS, max: MAX_BUDGET_DIAGNOSTIC_MS, default: null },
   configuredBudgetMs: { type: Number, min: 0, max: MAX_BUDGET_DIAGNOSTIC_MS, default: null },
+  effectiveRequestTimeoutMs: { type: Number, min: 0, max: MAX_BUDGET_DIAGNOSTIC_MS, default: null },
+  finalizationReserveHypothesisMs: { type: Number, min: 0, max: MAX_BUDGET_DIAGNOSTIC_MS, default: null },
+  finalizationMandatoryPhaseCount: { type: Number, min: 0, max: 16, default: null },
+  finalizationCompletedPhaseCount: { type: Number, min: 0, max: 16, default: null },
+  finalizationRemainingPhaseCount: { type: Number, min: 0, max: 16, default: null },
+  finalizationFailedPhase: boundedString(64),
+  finalizationCandidateAvailable: { type: Boolean, default: null },
+  finalizationAccountingPath: { type: String, enum: ["success", "failure", "cancelled", "budget-exhausted"], default: null },
+  optionalWorkAllowed: { type: Boolean, default: null },
   requiredBudgetMs: { type: Number, min: 0, max: MAX_BUDGET_DIAGNOSTIC_MS, default: null },
   budgetShortfallMs: { type: Number, min: 0, max: MAX_BUDGET_DIAGNOSTIC_MS, default: null },
   reservationBeforeMs: { type: Number, min: 0, max: MAX_BUDGET_DIAGNOSTIC_MS, default: null },
@@ -215,6 +277,11 @@ const diagnosticEventSchema = new mongoose.Schema({
   configuredAttemptCount: { type: Number, min: 0, max: 1000, default: null },
   providerCallCount: { type: Number, min: 0, max: 10000, default: null },
   model: boundedString(120),
+  executor: { type: String, enum: ["whole-project", "legacy-staged", "integrated-staged", "simple-staged"], default: null },
+  requestedMode: { type: String, enum: ["absent", "empty", "unknown", "simple"], default: null },
+  selectionReason: boundedString(160),
+  fallbackReason: boundedString(160),
+  isFollowUp: { type: Boolean, default: null },
   providerUsage: { type: providerUsageSchema, default: undefined },
   manifestOwnershipSummary: { type: manifestOwnershipSummarySchema, default: undefined },
   rawResponseCharacterCount: { type: Number, min: 0, max: 10000000, default: null },
@@ -333,13 +400,14 @@ const generationRunSchema = new mongoose.Schema({
   userId: { type: mongoose.Schema.Types.ObjectId, ref: "User", required: true },
   kind: { type: String, enum: ["initial", "follow-up"], required: true },
   model: { type: String, trim: true, maxlength: 120, required: true },
-  strategy: { type: String, enum: ["whole-project", "staged", "unknown"], default: "unknown" },
+  strategy: { type: String, enum: ["whole-project", "staged", "simple-staged", "unknown"], default: "unknown" },
   generationScope: { type: String, enum: ["frontend-only", "mern", "unknown"], default: "unknown" },
   startedAt: { type: Date, required: true },
   endedAt: { type: Date, default: null },
   status: { type: String, enum: ["running", "completed", "failed", "cancelled", "superseded"], required: true },
   finalOutcome: { type: finalOutcomeSchema, default: () => ({}) },
   summary: { type: summarySchema, default: () => ({}) },
+  previewInteractionManifest: { type: previewInteractionManifestSchema, default: null },
   diagnostics: {
     events: {
       type: [diagnosticEventSchema],

@@ -1,24 +1,15 @@
-const { createHash } = require("node:crypto");
 const path = require("node:path");
 const { pathToFileURL } = require("node:url");
 
 const Project = require("../models/Project");
 const { persistGenerationRunDiagnostic } = require("./generationRunService");
+const { hashGeneratedFiles } = require("../generation/contracts/generatedFilesHash");
 
 const MAX_TRACKED_VERIFICATIONS = 256;
 const MAX_VIEWPORT_DIAGNOSTICS = 2;
 const seenVerificationKeys = new Map();
 const latestVerificationByProject = new Map();
 let nextVerificationSequence = 0;
-
-function hashGeneratedFiles(files) {
-  const canonicalFiles = (Array.isArray(files) ? files : []).map((file) => ({
-    path: typeof file?.path === "string" ? file.path : "",
-    language: typeof file?.language === "string" ? file.language : "",
-    content: typeof file?.content === "string" ? file.content : "",
-  }));
-  return createHash("sha256").update(JSON.stringify(canonicalFiles), "utf8").digest("hex");
-}
 
 function boundedGenerationId(value) {
   return typeof value === "string" && /^[A-Za-z0-9_.-]{1,80}$/.test(value) ? value : "";

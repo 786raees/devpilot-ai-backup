@@ -2,6 +2,7 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 
 const { authorizeCompletion } = require("../src/generation/contracts/completionAuthorization");
+const { createStageArtifact, OUTPUT_HASH_STRATEGY_GENERATED_FILES } = require("../src/generation/contracts/stageArtifact");
 
 function validResult() {
   return {
@@ -40,6 +41,7 @@ function validInitialResult(strategy = "whole-project") {
     status: "passed",
     eligibleForCompletion: true,
     generationId: "initial-run-1",
+    projectId: "project-1",
     candidate: {
       project: { name: "Initial fixture" },
       files: [file("frontend/src/App.jsx", "jsx")],
@@ -61,6 +63,55 @@ function validInitialResult(strategy = "whole-project") {
   };
 }
 
+function attachStageArtifact(input, stage = "stage-b-files", overrides = {}) {
+  const output = stage === "stage-b-backend"
+    ? [file("backend/src/app.js", "javascript", "module.exports = {};" )]
+    : input.candidate.files;
+  const schemaFingerprint = stage === "stage-b-backend" ? "staged-backend-files-v1" : "staged-file-batch-v1";
+  input.stageArtifact = createStageArtifact({
+    stage,
+    generationId: input.generationId,
+    projectId: input.projectId,
+    input: { requestedPaths: output.map((item) => item.path), stage },
+    output,
+    schemaFingerprint,
+    payload: { sourcePreflightValidated: true },
+    completionCriteria: {
+      responseEnvelopeValidated: true,
+      sourcePreflightValidated: true,
+      completeDeclaredSelection: true,
+      ...overrides.completionCriteria,
+    },
+  });
+  return input;
+}
+
+function validSimpleResult() {
+  const input = validInitialResult("simple-staged");
+  const simpleInput = { adapterVersion: 1, generationPlan: { version: 2 }, stageA: { declaredPaths: ["frontend/src/App.jsx"] } };
+  input.simpleInput = simpleInput;
+  input.stageArtifact = createStageArtifact({
+    stage: "simple-executor-files",
+    generationId: input.generationId,
+    projectId: input.projectId,
+    input: simpleInput,
+    output: input.candidate.files,
+    schemaFingerprint: "simple-executor-files-v1",
+    outputHashStrategy: OUTPUT_HASH_STRATEGY_GENERATED_FILES,
+    payload: { declaredFileCount: 1 },
+    completionCriteria: {
+      generationPlanValidated: true,
+      manifestValidated: true,
+      responseEnvelopeValidated: true,
+      sourcePreflightValidated: true,
+      completeDeclaredSelection: true,
+      templateAssemblyValidated: true,
+      finalCandidateValidated: true,
+    },
+  });
+  return input;
+}
+
 test("authorizes a fully valid passed orchestration result", () => {
   const result = authorizeCompletion(validResult());
   assert.deepEqual(result, {
@@ -73,11 +124,147 @@ test("authorizes a fully valid passed orchestration result", () => {
   });
 });
 
-test("authorizes whole-project and legacy staged initial candidates through the same contract", () => {
-  for (const strategy of ["whole-project", "legacy-staged"]) {
-    const result = authorizeCompletion(validInitialResult(strategy));
-    assert.equal(result.authorized, true, strategy);
-    assert.deepEqual(result.diagnostics, []);
+test("authorizes whole-project without an artifact and legacy staged with a valid artifact", () => {
+  const wholeProject = authorizeCompletion(validInitialResult("whole-project"));
+  assert.equal(wholeProject.authorized, true);
+  const legacy = authorizeCompletion(attachStageArtifact(validInitialResult("legacy-staged")));
+  assert.equal(legacy.authorized, true);
+  assert.deepEqual(legacy.diagnostics, []);
+});
+
+test("legacy staged completion validates the original Stage B boundary without false mismatch after candidate transforms", () => {
+  const input = validInitialResult("legacy-staged");
+  const originalFiles = input.candidate.files;
+  input.stageArtifact = createStageArtifact({
+    stage: "stage-b-files",
+    generationId: input.generationId,
+    projectId: input.projectId,
+    input: { requestedPaths: originalFiles.map((file) => file.path) },
+    output: originalFiles,
+    schemaFingerprint: "staged-file-batch-v1",
+    payload: { sourcePreflightValidated: true },
+    completionCriteria: {
+      responseEnvelopeValidated: true,
+      sourcePreflightValidated: true,
+      completeDeclaredSelection: true,
+    },
+  });
+  // README/stylesheet repair and canonical validation may produce a new final
+  // file array. The original Stage B artifact remains the explicit boundary;
+  // final candidateValidation/buildability still certify this transformed value.
+  input.candidate.files = [...originalFiles, file("README.md", "markdown", "# transformed")];
+  assert.equal(authorizeCompletion(input).authorized, true);
+
+  const tampered = { ...input, stageArtifact: { ...input.stageArtifact, stage: "stage-a-manifest" } };
+  const denied = authorizeCompletion(tampered);
+  assert.equal(denied.authorized, false);
+  assert.ok(denied.diagnostics.some((item) => item.code === "COMPLETION_AUTHORIZATION_STAGE_ARTIFACT_INVALID"));
+
+  const missingCriteria = { ...input, stageArtifact: { ...input.stageArtifact, completionCriteria: {} } };
+  assert.ok(authorizeCompletion(missingCriteria).diagnostics.some((item) => item.code === "COMPLETION_AUTHORIZATION_STAGE_ARTIFACT_CRITERIA_INVALID"));
+});
+
+test("whole-project completion remains compatible without a StageArtifact", () => {
+  const input = validInitialResult("whole-project");
+  assert.equal(Object.prototype.hasOwnProperty.call(input, "stageArtifact"), false);
+  assert.equal(authorizeCompletion(input).authorized, true);
+});
+
+test("simple-staged completion requires the exact seven-criterion artifact contract", () => {
+  const input = validSimpleResult();
+  assert.equal(authorizeCompletion(input).authorized, true);
+  const criteria = [
+    "generationPlanValidated", "manifestValidated", "responseEnvelopeValidated",
+    "sourcePreflightValidated", "completeDeclaredSelection", "templateAssemblyValidated", "finalCandidateValidated",
+  ];
+  for (const criterion of criteria) {
+    const tampered = { ...input, stageArtifact: { ...input.stageArtifact, completionCriteria: { ...input.stageArtifact.completionCriteria, [criterion]: false } } };
+    assert.equal(authorizeCompletion(tampered).authorized, false, criterion);
+  }
+  for (const criterion of criteria) {
+    const missing = validSimpleResult();
+    delete missing.stageArtifact.completionCriteria[criterion];
+    assert.equal(authorizeCompletion(missing).authorized, false, `${criterion}: missing`);
+
+    const nonBoolean = validSimpleResult();
+    nonBoolean.stageArtifact.completionCriteria[criterion] = "true";
+    assert.equal(authorizeCompletion(nonBoolean).authorized, false, `${criterion}: non-boolean`);
+  }
+});
+
+test("simple-staged completion rejects lineage, hash, and strategy tampering", () => {
+  for (const mutate of [
+    (input) => { input.stageArtifact.stage = "stage-b-files"; },
+    (input) => { input.stageArtifact.schemaFingerprint = "staged-file-batch-v1"; },
+    (input) => { input.stageArtifact.outputHashStrategy = undefined; },
+    (input) => { input.stageArtifact.generationId = "other-generation"; },
+    (input) => { input.stageArtifact.projectId = "other-project"; },
+     (input) => { input.stageArtifact.inputHash = "0".repeat(64); },
+     (input) => { input.stageArtifact.outputHash = "0".repeat(64); },
+    (input) => { input.candidate.files = [...input.candidate.files, file("README.md", "markdown", "# changed")]; },
+    (input) => { input.simpleInput = { ...input.simpleInput, adapterVersion: 9 }; },
+  ]) {
+    const input = validSimpleResult();
+    mutate(input);
+    assert.equal(authorizeCompletion(input).authorized, false);
+  }
+  const missingArtifact = validSimpleResult();
+  delete missingArtifact.stageArtifact;
+  assert.equal(authorizeCompletion(missingArtifact).authorized, false);
+  const missingInput = validSimpleResult();
+  delete missingInput.simpleInput;
+  assert.equal(authorizeCompletion(missingInput).authorized, false);
+});
+
+test("legacy staged completion rejects a missing artifact", () => {
+  const result = authorizeCompletion(validInitialResult("legacy-staged"));
+  assert.equal(result.authorized, false);
+  assert.ok(result.diagnostics.some((item) => item.code === "COMPLETION_AUTHORIZATION_STAGE_ARTIFACT_MISSING"));
+});
+
+test("legacy staged completion accepts both supported Stage B artifact contracts", () => {
+  for (const stage of ["stage-b-files", "stage-b-backend"]) {
+    const result = authorizeCompletion(attachStageArtifact(validInitialResult("legacy-staged"), stage));
+    assert.equal(result.authorized, true, stage);
+  }
+});
+
+test("legacy staged completion rejects unsupported or mismatched stage/schema pairs", () => {
+  const unsupported = attachStageArtifact(validInitialResult("legacy-staged"));
+  unsupported.stageArtifact.stage = "stage-a-manifest";
+  assert.equal(authorizeCompletion(unsupported).authorized, false);
+
+  const mismatched = attachStageArtifact(validInitialResult("legacy-staged"));
+  mismatched.stageArtifact.schemaFingerprint = "staged-backend-files-v1";
+  assert.equal(authorizeCompletion(mismatched).authorized, false);
+
+  const callerOverride = attachStageArtifact(validInitialResult("legacy-staged"));
+  callerOverride.stageArtifact.stage = "stage-a-manifest";
+  callerOverride.stageArtifact.schemaFingerprint = "staged-manifest-v1";
+  callerOverride.stageArtifactStage = "stage-b-backend";
+  callerOverride.stageArtifactSchemaFingerprint = "staged-backend-files-v1";
+  assert.equal(authorizeCompletion(callerOverride).authorized, false);
+});
+
+test("legacy staged completion requires every Stage B completion criterion", () => {
+  for (const criterion of ["responseEnvelopeValidated", "sourcePreflightValidated", "completeDeclaredSelection"]) {
+    const input = attachStageArtifact(validInitialResult("legacy-staged"));
+    input.stageArtifact.completionCriteria[criterion] = false;
+    const result = authorizeCompletion(input);
+    assert.equal(result.authorized, false, criterion);
+    assert.ok(result.diagnostics.some((item) => item.code === "COMPLETION_AUTHORIZATION_STAGE_ARTIFACT_CRITERIA_INVALID"));
+  }
+  const missing = attachStageArtifact(validInitialResult("legacy-staged"));
+  delete missing.stageArtifact.completionCriteria.completeDeclaredSelection;
+  assert.equal(authorizeCompletion(missing).authorized, false);
+});
+
+test("legacy staged completion rejects artifacts from another generation or project", () => {
+  for (const field of ["generationId", "projectId"]) {
+    const input = attachStageArtifact(validInitialResult("legacy-staged"));
+    input.stageArtifact[field] = "other-identity";
+    assert.equal(authorizeCompletion(input).authorized, false, field);
+    assert.ok(input.stageArtifact);
   }
 });
 

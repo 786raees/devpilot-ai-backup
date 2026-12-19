@@ -271,6 +271,7 @@ function createBackendStageResult({
   implementationContractValidation = { valid: true, status: "unavailable", diagnostics: [], unresolvedClaims: [] },
   validation = {},
   diagnostics = [],
+  stageArtifact = null,
 } = {}) {
   const bounded = diagnostics.slice(0, MAX_DIAGNOSTICS);
   return {
@@ -280,6 +281,7 @@ function createBackendStageResult({
     skipped,
     contractRole: CONTRACT_ROLE,
     files,
+    ...(stageArtifact ? { stageArtifact } : {}),
     selectedPaths: selection?.selectedPaths ? [...selection.selectedPaths] : [],
     requiredEntrypoints: selection?.requiredEntrypoints || { package: null, server: [], app: [] },
     validation: {
@@ -519,6 +521,7 @@ async function generateBackendStage({
       status: valid ? "success" : "failed",
       selection,
       files: output.files,
+      stageArtifact: candidate?.stageArtifact || null,
       frontendExpectations,
       implementationContract: implementation.contract,
       implementationContractValidation: {

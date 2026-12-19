@@ -116,6 +116,14 @@ test("generation scope is retained as a bounded run-level diagnostic", async () 
   assert.equal(legacyRun.generationScope, "unknown");
 });
 
+test("simple-staged is a bounded persisted GenerationRun strategy without changing legacy values", () => {
+  const collector = createGenerationRunCollector({ startedAt: new Date(1000), strategy: "unknown" });
+  collector.setStrategy("simple-staged");
+  const snapshot = collector.snapshot({ status: "completed", endedAt: new Date(2000) });
+  assert.equal(snapshot.metadata.strategy, "simple-staged");
+  assert.deepEqual(GenerationRun.schema.path("strategy").options.enum, ["whole-project", "staged", "simple-staged", "unknown"]);
+});
+
 test("phase wrappers retain the actual failing phase for terminal attribution", async () => {
   await assert.rejects(
     runGenerationPhase({

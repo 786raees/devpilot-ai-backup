@@ -407,6 +407,7 @@ function createFrontendStageResult({
   unresolvedBackendDependencies = [],
   integrationContract = null,
   integrationContractValidation = { valid: true, explicit: false, diagnostics: [] },
+  stageArtifact = null,
 } = {}) {
   const normalizedStatus = ["success", "failed", "cancelled", "blocked"].includes(status) ? status : "failed";
   const boundedFiles = Array.isArray(files) && files.length <= MAX_FRONTEND_FILES ? files : [];
@@ -419,6 +420,7 @@ function createFrontendStageResult({
     contractRole: "frontend-expectations",
     status: normalizedStatus,
     files: boundedFiles,
+    ...(stageArtifact ? { stageArtifact } : {}),
     pageCoverage: Array.isArray(selection?.pageCoverage) ? selection.pageCoverage.slice(0, MAX_PAGES) : [],
     validation: {
       ...validation,
@@ -674,6 +676,7 @@ async function generateFrontendStage({
     const result = createFrontendStageResult({
       status: "success",
       files: stageCandidate?.files || [],
+      stageArtifact: stageCandidate?.stageArtifact || null,
       selection,
       integrationContract: integrationContractResult.contract,
       integrationContractValidation: integrationContractResult,

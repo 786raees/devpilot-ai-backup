@@ -516,6 +516,130 @@ test("Stage B response schemas are isolated per batch and snapshot their expecte
   assert.equal(second.responseFormat.json_schema.schema.properties.files.items.properties.content.type, "string");
 });
 
+test("eligible initial legacy route captures every projected Stage B request at the real provider boundary", async () => {
+  await withProvider(async () => {
+    const routeContext = { ...context(), requirements: { pages: ["Home"], devices: ["Desktop", "Mobile"] } };
+    const providerPayload = buildProviderPayload(routeContext, "gpt-4.1-mini");
+    const captured = [];
+    const diagnostics = [];
+    let acceptedManifest = null;
+    const completed = [];
+    const stageCaptures = [];
+    global.fetch = async (_url, options) => {
+      const body = JSON.parse(options.body);
+      captured.push(body);
+      const system = body.messages.find((message) => message.role === "system").content;
+      if (system.includes("Stage A manifest response only")) {
+        acceptedManifest = manifest();
+        return successResponse(acceptedManifest);
+      }
+      const requested = requestedFilesFromBody(body);
+      const responseFiles = requested.map(({ path, language }) => ({
+        path,
+        language,
+        content: sourceByPath[path] || `export default function Generated(){return null;}`,
+      }));
+      stageCaptures.push({ body, requested, completedBefore: completed.map((file) => ({ ...file })) });
+      completed.push(...responseFiles);
+      return successResponse({ files: responseFiles });
+    };
+
+    const result = await generateProjectStaged({
+      context: routeContext,
+      providerPayload,
+      apiKey: "test-only",
+      generationId: "phase27-eligible-route",
+      deadlineAt: Date.now() + 270000,
+      signal: new AbortController().signal,
+      callBudget: createProviderCallBudget("phase27-eligible-route", 24, {
+        record: (event) => diagnostics.push(event),
+      }),
+      limits: getStagedGenerationLimits(),
+      downstreamReserve: createDownstreamReservePolicy(routeContext),
+    });
+
+    const stageRequests = captured.filter((body) => !body.messages.find((message) => message.role === "system").content.includes("Stage A manifest response only"));
+    assert.ok(stageRequests.length > 1, "the route must exercise more than one Stage B batch");
+    assert.ok(acceptedManifest);
+    assert.ok(result.files.length > 0);
+    const normalizedManifest = normalizeStagedManifest(JSON.parse(JSON.stringify(acceptedManifest)), routeContext);
+    for (const { body, requested, completedBefore } of stageCaptures) {
+      const requestedManifestFiles = requested.map(({ path }) => normalizedManifest.files.find((file) => file.path === path));
+      const independentOriginalPathPayload = makeStagedFilePayload(
+        providerPayload,
+        normalizedManifest,
+        requestedManifestFiles,
+        completedBefore,
+        new Map(),
+        getStagedGenerationLimits(),
+        false,
+        [],
+        [],
+        routeContext,
+      );
+      assert.equal(JSON.stringify(body), JSON.stringify(independentOriginalPathPayload));
+    }
+    const requestDiagnostics = diagnostics.filter((event) => event.scope === "staged-file-request" && event.event === "budget-check");
+    assert.equal(requestDiagnostics.length, stageRequests.length);
+    assert.ok(requestDiagnostics.every((event) => Number.isInteger(event.stageContextSerializedBytes)));
+    assert.ok(requestDiagnostics.every((event) => Number.isInteger(event.completedDependencyContextBytes)));
+    assert.ok(stageRequests.every((body) => body.response_format?.type === "json_schema"));
+    assert.ok(stageRequests.every((body) => body.messages.some((message) => message.role === "user")));
+  });
+});
+
+test("eligible route falls back safely when projection construction rejects the supplied context", async () => {
+  await withProvider(async () => {
+    const fallbackContext = { ...context(), stageScope: "backend" };
+    const captured = [];
+    const diagnostics = [];
+    global.fetch = async (_url, options) => {
+      const body = JSON.parse(options.body);
+      captured.push(body);
+      const system = body.messages.find((message) => message.role === "system").content;
+      if (system.includes("Stage A manifest response only")) return successResponse(manifest());
+      const requested = requestedFilesFromBody(body);
+      return successResponse({ files: requested.map(({ path, language }) => ({
+        path,
+        language,
+        content: sourceByPath[path] || `module.exports = {};`,
+      })) });
+    };
+
+    const result = await generateProjectStaged({
+      context: fallbackContext,
+      providerPayload: buildProviderPayload(fallbackContext, "gpt-4.1-mini"),
+      apiKey: "test-only",
+      generationId: "phase27-projection-fallback",
+      deadlineAt: Date.now() + 270000,
+      signal: new AbortController().signal,
+      callBudget: createProviderCallBudget("phase27-projection-fallback", 24, {
+        record: (event) => diagnostics.push(event),
+      }),
+      limits: getStagedGenerationLimits(),
+      downstreamReserve: createDownstreamReservePolicy(fallbackContext),
+    });
+
+    const fallback = diagnostics.find((event) => event.event === "stage-b-projection-fallback");
+    assert.ok(fallback);
+    assert.equal(fallback.scope, "local-projection");
+    assert.equal(fallback.reason, "projection-construction-failed");
+    assert.equal(fallback.errorType, "Error");
+    assert.deepEqual(Object.keys(fallback).sort(), [
+      "errorType",
+      "event",
+      "generationId",
+      "outcome",
+      "phase",
+      "reason",
+      "scope",
+    ]);
+    assert.ok(captured.some((body) => body.response_format?.type === "json_schema"));
+    assert.ok(result.files.length > 0);
+    assert.ok(diagnostics.some((event) => event.scope === "staged-file-request" && event.event === "budget-check"));
+  });
+});
+
 test("Stage B strict response contract is checked at the real fetch boundary", async () => {
   await withProvider(async () => {
     const stageManifest = manifest();
@@ -4938,7 +5062,7 @@ test("a later staged batch importing an undeclared supported package is rejected
   });
 });
 
-test("structurally successful staged batches with malformed App.jsx are rejected before finalization", async () => {
+test("malformed App.jsx is rejected by bounded post-batch preflight before later batches", async () => {
   await withProvider(async () => {
     const stagedManifest = manifest();
     stagedManifest.layoutIslands = { version: 1, islands: [] };
@@ -4983,17 +5107,12 @@ test("structurally successful staged batches with malformed App.jsx are rejected
         { ...context(), requirements: { pages: ["Home", "About", "Contact"] } },
         { generationId: "staged-malformed-jsx" },
       ),
-      (error) => error.code === "LAYOUT_IDENTITY_INVALID"
-        && error.issueCodes.includes("FRONTEND_IMPORT_PARSE_FAILED")
-        && error.issueCodes.includes("LAYOUT_SOURCE_PARSE_FAILED")
-        && error.validationDiagnostics.some((issue) => issue.code === "FRONTEND_IMPORT_PARSE_FAILED" && issue.file === "frontend/src/App.jsx" && issue.line === 16 && issue.column === 0)
-        && error.validationDiagnostics.some((issue) => issue.code === "LAYOUT_SOURCE_PARSE_FAILED" && issue.file === "frontend/src/App.jsx" && issue.line === 16 && issue.column === 0),
+      (error) => error.code === "STAGED_BATCH_SOURCE_INVALID"
+        && error.issueCodes.includes("FRONTEND_SOURCE_PARSE_FAILED")
+        && error.validationDiagnostics.some((issue) => issue.code === "FRONTEND_SOURCE_PARSE_FAILED" && issue.file === "frontend/src/App.jsx" && issue.line === 16 && issue.column === 0),
     );
     assert.equal(batchByPath.has("frontend/src/App.jsx"), true);
-    assert.deepEqual(
-      [...batchByPath.keys()].sort(),
-      stagedManifest.files.filter((file) => file.path !== "README.md").map((file) => file.path).sort(),
-    );
+    assert.ok(fileBatchIndex < stagedManifest.files.filter((file) => file.path !== "README.md").length);
   });
 });
 

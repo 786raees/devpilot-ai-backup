@@ -6,6 +6,7 @@ const {
   validateGeneratedFileUpdates,
 } = require("../validators/generatedProjectValidator");
 const { MAX_DIAGNOSTICS: MAX_COMPARISON_ITEMS } = require("./integrationContract");
+const { validateStageArtifact } = require("./stageArtifact");
 
 function isPlainObject(value) {
   if (value === null || typeof value !== "object") return false;
@@ -178,7 +179,95 @@ function authorizeInitialCandidateCompletion(input = null) {
     )]);
   }
 
-  if (!new Set(["whole-project", "legacy-staged"]).has(input.strategy)) {
+  const isLegacyStaged = input.strategy === "legacy-staged";
+  const isSimpleStaged = input.strategy === "simple-staged";
+  const candidate = input.candidate;
+  const simpleInput = input.simpleInput ?? input.stageArtifactInput;
+  const simpleInputHash = input.simpleInputHash ?? input.inputHash;
+  if (isSimpleStaged && simpleInput === undefined && typeof simpleInputHash !== "string") {
+    diagnostics.push(diagnostic(
+      "COMPLETION_AUTHORIZATION_SIMPLE_INPUT_MISSING",
+      "simpleInput",
+      "Simple staged completion requires the approved normalized input or its expected hash.",
+    ));
+  }
+  if ((isLegacyStaged || isSimpleStaged) && !isPlainObject(input.stageArtifact)) {
+    diagnostics.push(diagnostic(
+      "COMPLETION_AUTHORIZATION_STAGE_ARTIFACT_MISSING",
+      "stageArtifact",
+      `${isSimpleStaged ? "Simple staged" : "Legacy staged"} completion requires a validated stage artifact.`,
+    ));
+  } else if (input.stageArtifact !== undefined && input.stageArtifact !== null) {
+    const expectedSchemas = {
+      "stage-b-files": "staged-file-batch-v1",
+      "stage-b-backend": "staged-backend-files-v1",
+    };
+    const expectedStage = isSimpleStaged ? "simple-executor-files" : input.stageArtifact.stage;
+    const expectedSchema = isSimpleStaged ? "simple-executor-files-v1" : expectedSchemas[input.stageArtifact.stage];
+    const artifactCheck = validateStageArtifact(input.stageArtifact, {
+      generationId: input.generationId,
+      projectId: input.projectId,
+      ...(isLegacyStaged && expectedSchema ? {
+        stage: input.stageArtifact.stage,
+        schemaFingerprint: expectedSchema,
+      } : {}),
+      ...(isSimpleStaged ? {
+        stage: expectedStage,
+        schemaFingerprint: expectedSchema,
+        outputHashStrategy: "generated-files-v1",
+        ...(simpleInput !== undefined ? { input: simpleInput } : {}),
+        ...(typeof simpleInputHash === "string" ? { inputHash: simpleInputHash } : {}),
+        ...(Array.isArray(candidate?.files) ? { output: candidate.files } : {}),
+      } : {}),
+    });
+    const stageSchemaSupported = isLegacyStaged
+      ? Boolean(expectedSchema)
+        && input.stageArtifact.schemaFingerprint === expectedSchema
+      : isSimpleStaged
+        ? input.stageArtifact.stage === expectedStage
+          && input.stageArtifact.schemaFingerprint === expectedSchema
+          && input.stageArtifact.outputHashStrategy === "generated-files-v1"
+      : true;
+    if (!artifactCheck.valid || !stageSchemaSupported) {
+      diagnostics.push(diagnostic(
+        "COMPLETION_AUTHORIZATION_STAGE_ARTIFACT_INVALID",
+        "stageArtifact",
+        `Stage B artifact identity is invalid (${[...artifactCheck.issues, ...(stageSchemaSupported ? [] : ["ARTIFACT_STAGE_SCHEMA_UNSUPPORTED"])].slice(0, 4).join(", ")}).`,
+      ));
+    }
+    if (isLegacyStaged
+      && (!isPlainObject(input.stageArtifact.completionCriteria)
+        || input.stageArtifact.completionCriteria.responseEnvelopeValidated !== true
+        || input.stageArtifact.completionCriteria.sourcePreflightValidated !== true
+        || input.stageArtifact.completionCriteria.completeDeclaredSelection !== true)) {
+      diagnostics.push(diagnostic(
+        "COMPLETION_AUTHORIZATION_STAGE_ARTIFACT_CRITERIA_INVALID",
+        "stageArtifact.completionCriteria",
+        "Legacy staged completion requires response-envelope validation, source preflight, and complete declared selection to be exactly true.",
+      ));
+    }
+    if (isSimpleStaged) {
+      const requiredCriteria = [
+        "generationPlanValidated",
+        "manifestValidated",
+        "responseEnvelopeValidated",
+        "sourcePreflightValidated",
+        "completeDeclaredSelection",
+        "templateAssemblyValidated",
+        "finalCandidateValidated",
+      ];
+      const criteria = input.stageArtifact.completionCriteria;
+      if (!isPlainObject(criteria) || requiredCriteria.some((key) => criteria[key] !== true)) {
+        diagnostics.push(diagnostic(
+          "COMPLETION_AUTHORIZATION_SIMPLE_CRITERIA_INVALID",
+          "stageArtifact.completionCriteria",
+          "Simple staged completion requires all seven completion criteria to be exactly true.",
+        ));
+      }
+    }
+  }
+
+  if (!new Set(["whole-project", "legacy-staged", "simple-staged"]).has(input.strategy)) {
     diagnostics.push(diagnostic(
       "COMPLETION_AUTHORIZATION_STRATEGY_INVALID",
       "strategy",
@@ -238,7 +327,6 @@ function authorizeInitialCandidateCompletion(input = null) {
     }
   }
 
-  const candidate = input.candidate;
   if (!isPlainObject(candidate) || !Array.isArray(candidate.files)) {
     diagnostics.push(diagnostic(
       "COMPLETION_AUTHORIZATION_CANDIDATE_MISSING",

@@ -6,6 +6,10 @@ const {
   sanitizeGenerationMetadata,
   sanitizeUnknownFileDependencyDiagnostics,
 } = require("./generationDiagnostics");
+const {
+  validatePreviewInteractionManifest,
+  getPreviewInteractionManifestForVerification,
+} = require("../generation/contracts/previewInteractionManifest");
 
 const RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
 const MAX_EVENTS = 128;
@@ -83,6 +87,16 @@ function safeLabel(value, max = 80) {
   return typeof value === "string" && /^[A-Za-z0-9_.-]{1,80}$/.test(value)
     ? value.slice(0, max)
     : null;
+}
+
+function safeRoutingLabel(value, max = 160) {
+  if (typeof value !== "string") return null;
+  const normalized = value
+    .split(/[\r\n]/, 1)[0]
+    .replace(/[^A-Za-z0-9_.:>=,+()\- ]/g, "_")
+    .replace(/\s+/g, " ")
+    .trim();
+  return normalized ? normalized.slice(0, max) : null;
 }
 
 function safeGenerationScope(value) {
@@ -423,6 +437,7 @@ function sanitizeEvent(event = {}) {
     ? safeDiagnosticRemainingBudget(event.remainingBudgetMs)
     : safeRemainingMs;
   const isProviderAttemptEnd = event.scope === "provider-attempt" && event.event === "end";
+  const hasRoutingEvidence = event.phase === "generation-routing" || event.scope === "generation-routing";
   return {
     kind,
     phase: safeLabel(event.phase, 64),
@@ -438,6 +453,17 @@ function sanitizeEvent(event = {}) {
     remainingBudgetBeforeMs: safeDiagnosticRemainingBudget(event.remainingBudgetBeforeMs),
     remainingBudgetAfterMs: safeDiagnosticRemainingBudget(event.remainingBudgetAfterMs),
     configuredBudgetMs: safeBudgetNumber(event.configuredBudgetMs),
+    effectiveRequestTimeoutMs: safeBudgetNumber(event.effectiveRequestTimeoutMs),
+    finalizationReserveHypothesisMs: safeBudgetNumber(event.finalizationReserveHypothesisMs),
+    finalizationMandatoryPhaseCount: safeNumber(event.finalizationMandatoryPhaseCount, { min: 0, max: 16, integer: true }),
+    finalizationCompletedPhaseCount: safeNumber(event.finalizationCompletedPhaseCount, { min: 0, max: 16, integer: true }),
+    finalizationRemainingPhaseCount: safeNumber(event.finalizationRemainingPhaseCount, { min: 0, max: 16, integer: true }),
+    finalizationFailedPhase: safeLabel(event.finalizationFailedPhase, 64),
+    finalizationCandidateAvailable: safeBoolean(event.finalizationCandidateAvailable),
+    finalizationAccountingPath: ["success", "failure", "cancelled", "budget-exhausted"].includes(event.finalizationAccountingPath)
+      ? event.finalizationAccountingPath
+      : null,
+    optionalWorkAllowed: safeBoolean(event.optionalWorkAllowed),
     requiredBudgetMs: safeNumber(event.requiredBudgetMs ?? event.totalRequiredBudgetMs, { min: 0, max: MAX_BUDGET_DIAGNOSTIC_MS }),
     budgetShortfallMs: safeNumber(event.budgetShortfallMs, { min: 0, max: MAX_BUDGET_DIAGNOSTIC_MS }),
     reservationBeforeMs: safeNumber(event.reservationBeforeMs, { min: 0, max: MAX_BUDGET_DIAGNOSTIC_MS, integer: true }),
@@ -472,6 +498,13 @@ function sanitizeEvent(event = {}) {
     providerCallCount: safeNumber(event.providerCallCount, { min: 0, max: 10000, integer: true }),
     model: safeLabel(event.model, 120),
     ...(isProviderAttemptEnd ? { providerUsage: sanitizeProviderUsage(event.providerUsage) } : {}),
+    ...(hasRoutingEvidence ? {
+      executor: ["whole-project", "legacy-staged", "integrated-staged", "simple-staged"].includes(event.executor) ? event.executor : null,
+      requestedMode: ["absent", "empty", "unknown", "simple"].includes(event.requestedMode) ? event.requestedMode : null,
+      selectionReason: safeRoutingLabel(event.selectionReason),
+      fallbackReason: safeRoutingLabel(event.fallbackReason),
+      isFollowUp: typeof event.isFollowUp === "boolean" ? event.isFollowUp : null,
+    } : {}),
     rawResponseCharacterCount: safeNumber(event.rawResponseCharacterCount, { min: 0, max: 10000000, integer: true }),
     finishReason: normalizeFinishReason(event.finishReason ?? event.providerFinishReason),
     responseTruncated: safeBoolean(event.responseTruncated),
@@ -564,7 +597,7 @@ function createGenerationRunCollector(metadata = {}) {
     events.push(safeEvent);
     const bounded = boundedEvents(events, () => { droppedEventCount += 1; });
     events.splice(0, events.length, ...bounded);
-    if (event.strategy === "staged" || event.strategy === "whole-project") strategy = event.strategy;
+    if (["staged", "simple-staged", "whole-project"].includes(event.strategy)) strategy = event.strategy;
     if (GENERATION_SCOPES.has(event.generationScope)) generationScope = event.generationScope;
   };
   const snapshot = ({ status = "running", endedAt = null, finalOutcome = {} } = {}) => {
@@ -579,7 +612,7 @@ function createGenerationRunCollector(metadata = {}) {
     const record = {
       metadata: {
         ...metadata,
-        strategy: strategy === "staged" || strategy === "whole-project" ? strategy : "unknown",
+        strategy: ["staged", "simple-staged", "whole-project"].includes(strategy) ? strategy : "unknown",
         generationScope,
       },
       status,
@@ -606,7 +639,7 @@ function createGenerationRunCollector(metadata = {}) {
   return {
     record,
     setStrategy(value) {
-      if (value === "staged" || value === "whole-project") strategy = value;
+      if (["staged", "simple-staged", "whole-project"].includes(value)) strategy = value;
     },
     setGenerationScope(value) {
       if (GENERATION_SCOPES.has(value)) generationScope = value;
@@ -620,7 +653,7 @@ function modelName(value) {
   return safeLabel(value, 120) || safeLabel(process.env.OPENAI_MODEL, 120) || "gpt-4.1-mini";
 }
 
-function buildRunDocument(snapshot, { generationId, projectId, userId, kind, model } = {}) {
+function buildRunDocument(snapshot, { generationId, projectId, userId, kind, model, previewInteractionManifest = null } = {}) {
   const safeSnapshot = boundedSnapshot(snapshot);
   const now = new Date();
   const startedAt = snapshot.metadata?.startedAt instanceof Date ? snapshot.metadata.startedAt : now;
@@ -637,6 +670,11 @@ function buildRunDocument(snapshot, { generationId, projectId, userId, kind, mod
     status: ["running", "completed", "failed", "cancelled", "superseded"].includes(safeSnapshot.status) ? safeSnapshot.status : "running",
     finalOutcome: safeSnapshot.finalOutcome,
     summary: safeSnapshot.summary,
+    ...(safeSnapshot.status === "completed" && validatePreviewInteractionManifest(previewInteractionManifest, {
+      projectId: String(projectId || ""),
+      generationId: String(generationId || ""),
+      userId: String(userId || ""),
+    }).valid ? { previewInteractionManifest } : {}),
     diagnostics: { events: safeSnapshot.events },
     expiresAt: new Date((safeSnapshot.endedAt ? new Date(safeSnapshot.endedAt).getTime() : now.getTime()) + RETENTION_MS),
   };
@@ -659,9 +697,9 @@ async function persistGenerationRunStart({ collector, generationId, projectId, u
   }
 }
 
-async function persistGenerationRunTerminal({ collector, generationId, projectId, userId, kind, model, status, endedAt = new Date(), finalOutcome = {} } = {}) {
+async function persistGenerationRunTerminal({ collector, generationId, projectId, userId, kind, model, status, endedAt = new Date(), finalOutcome = {}, previewInteractionManifest = null } = {}) {
   try {
-    const document = buildRunDocument(collector.snapshot({ status, endedAt, finalOutcome }), { generationId, projectId, userId, kind, model });
+    const document = buildRunDocument(collector.snapshot({ status, endedAt, finalOutcome }), { generationId, projectId, userId, kind, model, previewInteractionManifest });
     const { generationId: _generationId, projectId: _projectId, userId: _userId, kind: _kind, model: _model, startedAt: _startedAt, ...terminalFields } = document;
     await GenerationRun.updateOne(
       { generationId, status: "running" },
@@ -694,12 +732,32 @@ async function persistGenerationRunDiagnostic({ generationId, projectId, userId,
   }
 }
 
+async function getPreviewInteractionManifest({ generationId, projectId, userId, generatedFilesHash, generationRunModel = GenerationRun } = {}) {
+  if (typeof generationRunModel?.findOne !== "function") return { valid: false, issues: ["MANIFEST_RETRIEVAL_UNAVAILABLE"] };
+  try {
+    const query = generationRunModel.findOne({ generationId, projectId, userId, status: "completed" });
+    const run = typeof query?.select === "function"
+      ? await query.select("generationId projectId userId status previewInteractionManifest")
+      : await query;
+    if (!run?.previewInteractionManifest) return { valid: false, issues: ["MANIFEST_NOT_AVAILABLE"] };
+    return getPreviewInteractionManifestForVerification({
+      manifest: run.previewInteractionManifest,
+      generationId,
+      projectId: String(projectId || ""),
+      userId: String(userId || ""),
+      generatedFilesHash,
+    });
+  } catch {
+    return { valid: false, issues: ["MANIFEST_RETRIEVAL_FAILED"] };
+  }
+}
+
 async function listGenerationRuns({ projectId, userId, limit = 50 } = {}) {
   const boundedLimit = Math.min(50, Math.max(1, Number.isInteger(limit) ? limit : 50));
   return GenerationRun.find({ projectId, userId })
     .sort({ startedAt: -1 })
     .limit(boundedLimit)
-    .select("generationId projectId userId kind model strategy generationScope startedAt endedAt status finalOutcome summary diagnostics expiresAt")
+    .select("generationId projectId userId kind model strategy generationScope startedAt endedAt status finalOutcome summary previewInteractionManifest diagnostics expiresAt")
     .lean();
 }
 
@@ -716,6 +774,7 @@ module.exports = {
   persistGenerationRunStart,
   persistGenerationRunTerminal,
   persistGenerationRunDiagnostic,
+  getPreviewInteractionManifest,
   listGenerationRuns,
   sanitizeEvent,
 };

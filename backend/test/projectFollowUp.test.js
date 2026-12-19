@@ -38,6 +38,7 @@ let failureOptions;
 let generationRunStartCalls;
 let generationRunTerminalCalls;
 let generationRunEvents;
+let diagnosticEvents;
 let claimUpdate;
 let deliveryStatusObservedDuringGeneration;
 let terminalDiagnosticPersistenceMode;
@@ -152,7 +153,22 @@ Module._load = function loadMocks(request, parent, isMain) {
       }
       return operation();
     },
-    logGenerationDiagnostic: () => {},
+    createFinalizationAccounting: ({ deadlineAt, now = Date.now() } = {}) => ({
+      version: 1,
+      reserveHypothesisMs: 40000,
+      remainingBudgetMs: Number.isFinite(deadlineAt) ? deadlineAt - now : null,
+      mandatoryPhases: [
+        "candidate-validation-integration",
+        "frontend-buildability",
+        "lease-cancellation-check",
+        "project-persistence",
+        "generation-run-terminal-persistence",
+        "response-preparation",
+      ],
+      optionalWorkAllowed: false,
+      admissionEnforced: false,
+    }),
+    logGenerationDiagnostic: (event) => { diagnosticEvents.push(event); },
     async generateProject(_context, options) {
       generationOptions = options;
       deliveryStatusObservedDuringGeneration = projectStore.conversation.at(-1)?.deliveryStatus;
@@ -222,6 +238,7 @@ function reset() {
   generationRunStartCalls = [];
   generationRunTerminalCalls = [];
   generationRunEvents = [];
+  diagnosticEvents = [];
   claimUpdate = null;
   deliveryStatusObservedDuringGeneration = null;
   terminalDiagnosticPersistenceMode = null;
@@ -303,6 +320,10 @@ test("stopping a follow-up aborts the active run and preserves the previous file
   assert.equal(projectStore.generatedFiles[0].content, "old output");
   assert.equal(projectStore.conversation[0].deliveryStatus, "sent");
   assert.equal(projectStore.conversation[0].status, "failed");
+  const accountingEvents = diagnosticEvents.filter((event) => event.phase === "finalization-accounting");
+  assert.equal(accountingEvents.length, 1);
+  assert.equal(accountingEvents[0].outcome, "cancelled");
+  assert.equal(accountingEvents[0].finalizationCandidateAvailable, false);
 });
 
 test("a generation failure keeps delivery sent while the task fails", async () => {
@@ -315,6 +336,16 @@ test("a generation failure keeps delivery sent while the task fails", async () =
   assert.equal(res.body.taskStatus, "failed");
   assert.equal(projectStore.conversation[0].status, "failed");
   assert.equal(projectStore.conversation[0].deliveryStatus, "sent");
+  const accountingEvents = diagnosticEvents.filter((event) => event.phase === "finalization-accounting");
+  assert.equal(accountingEvents.length, 1);
+  assert.equal(accountingEvents[0].outcome, "failure");
+  assert.equal(accountingEvents[0].finalizationCandidateAvailable, false);
+  assert.equal(accountingEvents[0].finalizationFailedPhase, "follow-up-generation");
+  for (const phase of ["failure-status-persistence", "failure-response-preparation"]) {
+    const phaseEvents = diagnosticEvents.filter((event) => event.phase === phase);
+    assert.deepEqual(phaseEvents.map((event) => event.event), ["start", "end"], phase);
+    assert.equal(phaseEvents[1].outcome, "success", phase);
+  }
 });
 
 test("a rejected targeted CSS candidate preserves the previous project files", async () => {
@@ -615,6 +646,37 @@ test("follow-up context construction shares the generation deadline", async () =
   } finally {
     Date.now = previousNow;
   }
+});
+
+test("follow-up records bounded pre-claim, finalization, response, and terminal timing", async () => {
+  reset();
+  const res = response();
+  await followUpProject({ params: { id: projectId }, userId: "user-a", body: { message: "Change the hero" } }, res);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(res.statusCode, 200);
+  for (const phase of [
+    "pre-claim-user-load",
+    "pre-claim-project-load",
+    "project-claim",
+    "generation-run-start",
+    "response-preparation",
+    "generation-run-terminal-persistence",
+  ]) {
+    const phaseEvents = diagnosticEvents.filter((event) => event.phase === phase);
+    assert.deepEqual(phaseEvents.map((event) => event.event), ["start", "end"], phase);
+    assert.equal(phaseEvents[1].durationMs >= 0, true, phase);
+    assert.equal(typeof phaseEvents[1].remainingBudgetMs, "number", phase);
+  }
+  const accountingEvents = diagnosticEvents.filter((event) => event.phase === "finalization-accounting");
+  assert.equal(accountingEvents.length, 1);
+  const accounting = accountingEvents[0];
+  assert.ok(accounting);
+  assert.equal(accounting.requiredBudgetMs, 40000);
+  assert.equal(accounting.optionalWorkAllowed, false);
+  assert.equal(accounting.outcome, "success");
+  assert.equal(accounting.finalizationCandidateAvailable, true);
+  assert.equal(accounting.finalizationCompletedPhaseCount, 5);
+  assert.equal(accounting.finalizationRemainingPhaseCount, 1);
 });
 
 test("an expired follow-up deadline stops generation after context construction", async () => {

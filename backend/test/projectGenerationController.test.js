@@ -2,6 +2,7 @@ const assert = require("node:assert/strict");
 const Module = require("node:module");
 const path = require("node:path");
 const test = require("node:test");
+const { createStageArtifact } = require("../src/generation/contracts/stageArtifact");
 
 const controllerPath = path.resolve(__dirname, "../src/controllers/projectController.js");
 const completeRequirements = {
@@ -141,6 +142,21 @@ Module._load = function loadWithGenerationMocks(request, parent, isMain) {
       }
       return operation();
     },
+    createFinalizationAccounting: ({ deadlineAt, now = Date.now() } = {}) => ({
+      version: 1,
+      reserveHypothesisMs: 40000,
+      remainingBudgetMs: Number.isFinite(deadlineAt) ? deadlineAt - now : null,
+      mandatoryPhases: [
+        "candidate-validation-integration",
+        "frontend-buildability",
+        "lease-cancellation-check",
+        "project-persistence",
+        "generation-run-terminal-persistence",
+        "response-preparation",
+      ],
+      optionalWorkAllowed: false,
+      admissionEnforced: false,
+    }),
     logGenerationDiagnostic: (event) => { diagnosticEvents.push(event); },
     async generateProject() {
       const options = arguments[1] || {};
@@ -180,6 +196,22 @@ Module._load = function loadWithGenerationMocks(request, parent, isMain) {
           enumerable: false,
           configurable: true,
         });
+        if (generateMode === "staged-authorized") {
+          result.completionAuthorizationInput.stageArtifact = createStageArtifact({
+            stage: "stage-b-files",
+            generationId: options.generationId,
+            projectId: projectStore._id,
+            input: { requestedPaths: candidateFiles.map((file) => file.path) },
+            output: candidateFiles,
+            schemaFingerprint: "staged-file-batch-v1",
+            payload: { sourcePreflightValidated: true },
+            completionCriteria: {
+              responseEnvelopeValidated: true,
+              sourcePreflightValidated: true,
+              completeDeclaredSelection: true,
+            },
+          });
+        }
         if (generateMode === "completion-denied" || generateMode === "legacy-completion-denied") {
           result.completionAuthorizationInput.candidateValidation.blockingIssues = [{ code: "FEATURE_OBLIGATION_NOT_PROVEN" }];
           result.completionAuthorizationInput.candidateValidation.valid = false;
@@ -522,6 +554,44 @@ test("controller diagnostics include safe persistence correlation fields", async
   assert.equal(JSON.stringify(events).includes("keep previous output"), false);
 });
 
+test("initial generation records bounded pre-claim, finalization, response, and terminal timing", async () => {
+  setup();
+  const res = await invoke();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(res.statusCode, 200);
+  const requiredPhases = [
+    "pre-claim-project-load",
+    "pre-claim-user-load",
+    "requirements-validation",
+    "project-claim",
+    "generation-run-start",
+    "lease-cancellation-check",
+    "completion-authorization",
+    "response-preparation",
+    "generation-run-terminal-persistence",
+  ];
+  for (const phase of requiredPhases) {
+    const phaseEvents = diagnosticEvents.filter((event) => event.phase === phase);
+    assert.deepEqual(phaseEvents.map((event) => event.event), ["start", "end"], phase);
+    assert.equal(phaseEvents[1].durationMs >= 0, true, phase);
+    assert.equal(typeof phaseEvents[1].remainingBudgetMs, "number", phase);
+  }
+  const accountingEvents = diagnosticEvents.filter((event) => event.phase === "finalization-accounting");
+  assert.equal(accountingEvents.length, 1);
+  const accounting = accountingEvents[0];
+  assert.ok(accounting);
+  assert.equal(accounting.requiredBudgetMs, 40000);
+  assert.equal(accounting.finalizationReserveHypothesisMs, 40000);
+  assert.equal(accounting.finalizationMandatoryPhaseCount, 6);
+  assert.equal(accounting.outcome, "success");
+  assert.equal(accounting.finalizationCandidateAvailable, true);
+  assert.equal(accounting.finalizationCompletedPhaseCount, 5);
+  assert.equal(accounting.finalizationRemainingPhaseCount, 1);
+  assert.equal(accounting.optionalWorkAllowed, false);
+  assert.equal(JSON.stringify(diagnosticEvents).includes(projectStore.prompt), false);
+  assert.equal(JSON.stringify(diagnosticEvents).includes("keep previous output"), false);
+});
+
 test("generation history is owner-scoped and caps the requested result limit", async () => {
   setup();
   const res = await invokeHistory();
@@ -557,6 +627,17 @@ test("provider failure marks the attempt failed and preserves previous generated
   assert.ok(res.body.requestId);
   assert.equal(projectStore.generationStatus, "failed");
   assert.equal(projectStore.generatedFiles[0].content, "keep previous output");
+  const accountingEvents = diagnosticEvents.filter((event) => event.phase === "finalization-accounting");
+  assert.equal(accountingEvents.length, 1);
+  assert.equal(accountingEvents[0].outcome, "failure");
+  assert.equal(accountingEvents[0].finalizationCandidateAvailable, false);
+  assert.equal(accountingEvents[0].finalizationCompletedPhaseCount, 1);
+  assert.equal(accountingEvents[0].finalizationFailedPhase, "provider-generation");
+  for (const phase of ["failure-status-persistence", "failure-response-preparation"]) {
+    const phaseEvents = diagnosticEvents.filter((event) => event.phase === phase);
+    assert.deepEqual(phaseEvents.map((event) => event.event), ["start", "end"], phase);
+    assert.equal(phaseEvents[1].outcome, "success", phase);
+  }
 });
 
 test("unauthorized staged result fails before persistence and preserves previous generated files", async () => {
@@ -695,6 +776,10 @@ test("an owned initial generation can be stopped without persisting partial outp
   assert.equal(result.body.taskStatus, "cancelled");
   assert.equal(projectStore.generationStatus, "failed");
   assert.deepEqual(projectStore.generatedFiles, [{ path: "old.txt", content: "keep previous output" }]);
+  const accountingEvents = diagnosticEvents.filter((event) => event.phase === "finalization-accounting");
+  assert.equal(accountingEvents.length, 1);
+  assert.equal(accountingEvents[0].outcome, "cancelled");
+  assert.equal(accountingEvents[0].finalizationCandidateAvailable, false);
 });
 
 test("a superseded generation cannot overwrite the newer run's project files", async () => {

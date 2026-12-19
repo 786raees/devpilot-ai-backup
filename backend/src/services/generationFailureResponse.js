@@ -46,6 +46,16 @@ const GENERATION_FAILURES = Object.freeze({
 
 function getGenerationFailureResponse(error) {
   const code = error?.code;
+  if (code === "STAGED_BATCH_SOURCE_INVALID") {
+    return {
+      status: 422,
+      code: "INVALID_GENERATED_PROJECT",
+      requestId: error?.generationId || null,
+      message: typeof error?.message === "string"
+        ? error.message.slice(0, 500)
+        : "The generated project did not pass validation. Review the project requirements and try again.",
+    };
+  }
   if (code === "GENERATION_BUDGET_EXHAUSTED" && error?.budgetFailureType === "protected-reserve-admission-refused") {
     return {
       status: 504,

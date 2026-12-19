@@ -4,6 +4,7 @@ const { appendFrontendBackendIntegrationAdvisories, appendFeatureObligationEvide
 const { buildGenerationPlan, generationPlanRequiresBackend } = require("../src/generation/planning/generationPlan");
 const { collectFrontendRenderedCompositionEvidence, validateFrontendQuality } = require("../src/generation/validators/frontendQualityValidator");
 const { validateGeneratedProject } = require("../src/generation/validators/generatedProjectValidator");
+const { createStageArtifact } = require("../src/generation/contracts/stageArtifact");
 
 function generatedProject({ styled = false } = {}) {
   return {
@@ -3593,6 +3594,32 @@ test("flex overflow repair targets the owning navigation files and gives selecto
   assert.match(payload.messages.at(-1).content, /\.navbar-container/);
   assert.match(payload.messages.at(-1).content, /flex-wrap|flex-direction/);
   assert.doesNotMatch(payload.messages.at(-1).content, /frontend\/src\/pages\/About\.jsx/);
+});
+
+test("quality repair preserves the original Stage B artifact boundary", () => {
+  const candidate = generatedProject({ styled: true });
+  const artifact = createStageArtifact({
+    stage: "stage-b-files",
+    generationId: "generation-quality-repair",
+    projectId: "project-quality-repair",
+    input: { requestedPaths: candidate.files.map((file) => file.path) },
+    output: candidate.files,
+    schemaFingerprint: "staged-file-batch-v1",
+    payload: { sourcePreflightValidated: true },
+    completionCriteria: {
+      responseEnvelopeValidated: true,
+      sourcePreflightValidated: true,
+      completeDeclaredSelection: true,
+    },
+  });
+  Object.defineProperty(candidate, "stageArtifact", { value: artifact, enumerable: false, configurable: true });
+  const repaired = applyQualityRepairPatch(candidate, {
+    files: [{
+      path: "frontend/src/style.css",
+      content: ".page { display: grid; min-height: 100vh; }",
+    }],
+  }, {}, [{ code: "RESPONSIVE_HORIZONTAL_OVERFLOW", selector: ".page", message: "Layout exceeds the selected viewport." }]);
+  assert.equal(repaired.stageArtifact, artifact);
 });
 
 test("flex overflow remains blocking until the targeted mobile repair actually resolves it", () => {

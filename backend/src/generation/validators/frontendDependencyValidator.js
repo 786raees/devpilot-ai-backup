@@ -16,6 +16,14 @@ const NODE_BUILTINS = new Set([
 const MAX_SOURCE_FILES = 80;
 const MAX_SOURCE_BYTES = 3 * 1024 * 1024;
 
+function safeParserMessage(error) {
+  const message = typeof error?.message === "string" ? error.message.split("\n", 1)[0] : "Frontend source could not be parsed.";
+  return message
+    .replace(/[\u0000-\u001f\u007f]/g, " ")
+    .replace(/(?:[A-Za-z]:[\\/]|\.{0,2}[\\/])[^\s)]{1,160}/g, "[path]")
+    .slice(0, 240);
+}
+
 function diagnostic(code, file, node, packageName, message) {
   return {
     code,
@@ -72,6 +80,42 @@ function collectImportReferences(ast) {
   return references;
 }
 
+// Syntax-only preflight shared by staged batches. It deliberately does not
+// inspect import targets: later batches may legitimately provide them. The
+// complete import/dependency graph remains a final-candidate concern.
+function validateFrontendSourceSyntax(files) {
+  const sourceFiles = (Array.isArray(files) ? files : []).filter((file) => {
+    if (!file || typeof file.path !== "string" || typeof file.content !== "string") return false;
+    return file.path.startsWith("frontend/") && SOURCE_EXTENSIONS.has(file.path.slice(file.path.lastIndexOf(".")).toLowerCase());
+  });
+  if (sourceFiles.length > MAX_SOURCE_FILES) {
+    return [{ code: "FRONTEND_SOURCE_VALIDATION_FILE_LIMIT_EXCEEDED", message: "Too many frontend source files require syntax validation." }];
+  }
+  const totalBytes = sourceFiles.reduce((total, file) => total + Buffer.byteLength(file.content, "utf8"), 0);
+  if (totalBytes > MAX_SOURCE_BYTES) {
+    return [{ code: "FRONTEND_SOURCE_VALIDATION_SIZE_LIMIT_EXCEEDED", message: "Frontend source is too large for syntax validation." }];
+  }
+  const issues = [];
+  for (const file of sourceFiles) {
+    try {
+      parser.parse(file.content, {
+        sourceType: "module",
+        plugins: parserPlugins(file.path),
+        errorRecovery: false,
+      });
+    } catch (error) {
+      issues.push({
+        code: "FRONTEND_SOURCE_PARSE_FAILED",
+        file: file.path,
+        line: error.loc?.line || null,
+        column: error.loc?.column ?? null,
+        message: safeParserMessage(error),
+      });
+    }
+  }
+  return issues;
+}
+
 function validateFrontendDependencies(files) {
   const sourceFiles = (Array.isArray(files) ? files : []).filter((file) => {
     if (!file || typeof file.path !== "string" || typeof file.content !== "string") return false;
@@ -123,4 +167,4 @@ function validateFrontendDependencies(files) {
   return issues;
 }
 
-module.exports = { SUPPORTED_PREVIEW_PACKAGES, validateFrontendDependencies };
+module.exports = { SUPPORTED_PREVIEW_PACKAGES, validateFrontendDependencies, validateFrontendSourceSyntax };

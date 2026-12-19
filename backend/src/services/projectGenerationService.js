@@ -13,7 +13,9 @@ const {
   getProjectContract,
 } = require("../generation/schemas/projectContract");
 const { validatePackageJson } = require("../generation/validators/packageJsonValidator");
-const { SUPPORTED_PREVIEW_PACKAGES, validateFrontendDependencies } = require("../generation/validators/frontendDependencyValidator");
+const { SUPPORTED_PREVIEW_PACKAGES, validateFrontendDependencies, validateFrontendSourceSyntax } = require("../generation/validators/frontendDependencyValidator");
+const { validateBackendSourceSyntax } = require("../generation/validators/backendSourceSyntaxValidator");
+const { validateCssSyntax } = require("../generation/validators/cssSyntaxValidator");
 const {
   validateFrontendQuality,
   collectFrontendRenderedCompositionEvidence,
@@ -35,6 +37,10 @@ const { validateSelectedAssetUsage } = require("../generation/validators/trusted
 const { normalizeDesignSystemArtifact } = require("../generation/contracts/designSystemArtifact");
 const { normalizePersistedDesignArtifact } = require("../generation/contracts/persistedDesignArtifact");
 const {
+  createStageArtifact,
+  validateStageArtifact,
+} = require("../generation/contracts/stageArtifact");
+const {
   buildProviderImplementationContractSchema,
   normalizeBackendImplementationContract,
   aggregateBackendImplementationContracts,
@@ -52,6 +58,8 @@ const {
 } = require("./generationDiagnostics");
 const {
   isStagedIntegrationEnabled,
+  DEFAULT_GENERATION_BUDGET_MS,
+  MAX_LOCAL_GENERATION_BUDGET_MS,
   getGenerationBudgetCeiling,
   getGenerationBudgetMs: getConfiguredGenerationBudgetMs,
 } = require("../config/generation");
@@ -399,12 +407,24 @@ const PROVIDER_MAX_ATTEMPTS = 2;
 const QUALITY_REPAIR_RESPONSE_SCHEMA_NAME = "devpilot_quality_repair_patch";
 const DEFAULT_PROVIDER_TIMEOUT_MS = 240000;
 const MAX_PROVIDER_TIMEOUT_MS = 240000;
-const DEFAULT_GENERATION_BUDGET_MS = 270000;
-const MAX_GENERATION_BUDGET_MS = 1700000;
 const MAX_RETRY_AFTER_MS = 5000;
 const MIN_RETRY_ATTEMPT_BUDGET_MS = 1000;
 const MAX_PROVIDER_USAGE_TOKENS = 10000000;
 const SAFE_CONNECT_RETRY_CODES = new Set(["ECONNREFUSED", "ENOTFOUND", "EAI_AGAIN", "ENETUNREACH", "EHOSTUNREACH", "UND_ERR_CONNECT_TIMEOUT"]);
+const FINALIZATION_RESERVE_HYPOTHESIS_MS = 40000;
+const FINALIZATION_MANDATORY_PHASES = Object.freeze([
+  "candidate-validation-integration",
+  "frontend-buildability",
+  "lease-cancellation-check",
+  "project-persistence",
+  "generation-run-terminal-persistence",
+  "response-preparation",
+]);
+const FINALIZATION_OPTIONAL_PHASES = Object.freeze([
+  "quality-repair",
+  "advisory-review",
+  "post-repair-review",
+]);
 
 const monotonicNow = () => Number(process.hrtime.bigint()) / 1e6;
 
@@ -483,6 +503,103 @@ function logGenerationDiagnostic(payload, diagnosticSink = null) {
   } catch {
     // Persistent diagnostic collection must never interfere with generation behavior.
   }
+}
+
+function logGenerationRoutingDiagnostic({
+  generationId,
+  executor,
+  selectionReason,
+  fallbackReason = null,
+  requestedMode = null,
+  isFollowUp = false,
+  diagnosticSink = null,
+} = {}) {
+  if (!["whole-project", "legacy-staged", "integrated-staged", "simple-staged"].includes(executor)) return;
+  const boundedMode = ["absent", "empty", "unknown", "simple"].includes(requestedMode) ? requestedMode : null;
+  const boundedText = (value) => typeof value === "string"
+    ? value.split(/[\r\n]/, 1)[0].replace(/[^A-Za-z0-9_.:>=,+()\- ]/g, "_").replace(/\s+/g, " ").trim().slice(0, 160)
+    : null;
+  logGenerationDiagnostic({
+    kind: "stage",
+    phase: "generation-routing",
+    event: boundedText(fallbackReason) ? "fallback" : "selected",
+    scope: "generation-routing",
+    generationId,
+    executor,
+    ...(boundedMode ? { requestedMode: boundedMode } : {}),
+    selectionReason: boundedText(selectionReason) || "unspecified",
+    ...(boundedText(fallbackReason) ? { fallbackReason: boundedText(fallbackReason) } : {}),
+    isFollowUp: isFollowUp === true,
+    outcome: "success",
+  }, diagnosticSink);
+}
+
+const SIMPLE_GENERATION_MODE = "simple";
+const ROUTING_SELECTION_REASONS = Object.freeze({
+  EXPLICIT_SIMPLE: "explicit-simple",
+  FOLLOW_UP_EXISTING_PATH: "follow-up-existing-path",
+  EXISTING_INTEGRATED_FEATURE_FLAG: "existing-integrated-feature-flag",
+  EXISTING_COMPLEXITY_ROUTING: "existing-complexity-routing",
+  SIMPLE_INELIGIBLE_FALLBACK: "simple-ineligible-fallback",
+});
+
+function classifyGenerationMode(value) {
+  if (value === undefined || value === null) return "absent";
+  if (typeof value !== "string") return "unknown";
+  if (value.length === 0 || /^\s+$/.test(value)) return "empty";
+  return value === SIMPLE_GENERATION_MODE ? "simple" : "unknown";
+}
+
+function selectGenerationExecutor({
+  generationMode = process.env.GENERATION_MODE,
+  isFollowUp = false,
+  stagedIntegrationEnabled = false,
+  routing = {},
+  simpleEligible = true,
+} = {}) {
+  const requestedMode = classifyGenerationMode(generationMode);
+  const existingExecutor = stagedIntegrationEnabled
+    ? "integrated-staged"
+    : routing.strategy === "staged" ? "legacy-staged" : "whole-project";
+
+  if (isFollowUp === true) {
+    return {
+      executor: existingExecutor,
+      requestedMode,
+      selectionReason: ROUTING_SELECTION_REASONS.FOLLOW_UP_EXISTING_PATH,
+      fallbackReason: null,
+      isFollowUp: true,
+    };
+  }
+
+  if (requestedMode === SIMPLE_GENERATION_MODE) {
+    if (simpleEligible !== true) {
+      return {
+        executor: existingExecutor,
+        requestedMode,
+        selectionReason: ROUTING_SELECTION_REASONS.SIMPLE_INELIGIBLE_FALLBACK,
+        fallbackReason: "simple-ineligible",
+        isFollowUp: false,
+      };
+    }
+    return {
+      executor: "simple-staged",
+      requestedMode,
+      selectionReason: ROUTING_SELECTION_REASONS.EXPLICIT_SIMPLE,
+      fallbackReason: null,
+      isFollowUp: false,
+    };
+  }
+
+  return {
+    executor: existingExecutor,
+    requestedMode,
+    selectionReason: stagedIntegrationEnabled
+      ? ROUTING_SELECTION_REASONS.EXISTING_INTEGRATED_FEATURE_FLAG
+      : ROUTING_SELECTION_REASONS.EXISTING_COMPLEXITY_ROUTING,
+    fallbackReason: null,
+    isFollowUp: false,
+  };
 }
 
 function emitGenerationDiagnostic({ generationId, phase, event, startedAt, deadlineAt, callBudget, diagnosticSink = null, outcome = null, attempt = null, scope = "logical", ...details }) {
@@ -864,6 +981,24 @@ function getProviderTimeoutMs() {
 
 function getGenerationBudgetMs() {
   return getConfiguredGenerationBudgetMs();
+}
+
+function createFinalizationAccounting({ deadlineAt = null, now = Date.now(), reserveHypothesisMs = FINALIZATION_RESERVE_HYPOTHESIS_MS } = {}) {
+  const boundedHypothesis = Number.isFinite(reserveHypothesisMs)
+    ? Math.max(0, Math.min(MAX_LOCAL_GENERATION_BUDGET_MS, Math.round(reserveHypothesisMs)))
+    : FINALIZATION_RESERVE_HYPOTHESIS_MS;
+  const remainingBudgetMs = Number.isFinite(deadlineAt) && Number.isFinite(now)
+    ? Math.round(deadlineAt - now)
+    : null;
+  return Object.freeze({
+    version: 1,
+    reserveHypothesisMs: boundedHypothesis,
+    remainingBudgetMs,
+    mandatoryPhases: [...FINALIZATION_MANDATORY_PHASES],
+    optionalPhases: [...FINALIZATION_OPTIONAL_PHASES],
+    optionalWorkAllowed: false,
+    admissionEnforced: false,
+  });
 }
 
 function assessGenerationComplexity(context = {}) {
@@ -2648,6 +2783,71 @@ function buildProviderPayload(context, model, options = {}) {
   });
 }
 
+const PROVIDER_CONTEXT_START_MARKER = "Project context follows:";
+const PROVIDER_CONTEXT_END_MARKER = "\n\nRESPONSIVE DEVICE CONTRACT";
+
+function deriveTargetedFollowUpFileProviderPayload(providerPayload = {}) {
+  if (!isPlainObject(providerPayload) || !Array.isArray(providerPayload.messages)) return null;
+
+  let contextMarkerCount = 0;
+  let invalidContext = false;
+  const messages = providerPayload.messages.map((message) => {
+    if (!isPlainObject(message) || !Array.isArray(message.content)) return { ...message };
+    const content = message.content.map((part) => {
+      if (!isPlainObject(part)) return part;
+      return {
+        ...part,
+        ...(isPlainObject(part.image_url) ? { image_url: { ...part.image_url } } : {}),
+      };
+    });
+    for (let index = 0; index < content.length; index += 1) {
+      const part = content[index];
+      if (part?.type !== "text" || typeof part.text !== "string") continue;
+      const start = part.text.indexOf(PROVIDER_CONTEXT_START_MARKER);
+      if (start < 0) continue;
+      contextMarkerCount += 1;
+      if (contextMarkerCount > 1) return { ...message, content };
+      const jsonStart = start + PROVIDER_CONTEXT_START_MARKER.length;
+      const jsonEnd = part.text.indexOf(PROVIDER_CONTEXT_END_MARKER, jsonStart);
+      if (jsonEnd < 0) {
+        invalidContext = true;
+        return { ...message, content };
+      }
+      let parsedContext;
+      try {
+        parsedContext = JSON.parse(part.text.slice(jsonStart, jsonEnd).trim());
+      } catch {
+        invalidContext = true;
+        return { ...message, content };
+      }
+      if (!isPlainObject(parsedContext)) {
+        invalidContext = true;
+        return { ...message, content };
+      }
+      if (Object.prototype.hasOwnProperty.call(parsedContext, "existingGeneratedFiles")) {
+        delete parsedContext.existingGeneratedFiles;
+      }
+      const serializedContext = part.text.slice(jsonStart, jsonEnd);
+      const leadingWhitespace = serializedContext.match(/^\s*/)?.[0] || "";
+      const trailingWhitespace = serializedContext.match(/\s*$/)?.[0] || "";
+      content[index] = {
+        ...part,
+        text: `${part.text.slice(0, jsonStart)}${leadingWhitespace}${JSON.stringify(parsedContext)}${trailingWhitespace}${part.text.slice(jsonEnd)}`,
+      };
+    }
+    return { ...message, content };
+  });
+
+  if (invalidContext || contextMarkerCount !== 1) return null;
+  const derivedPayload = { ...providerPayload, messages };
+  if (Object.prototype.hasOwnProperty.call(providerPayload, "response_format")) {
+    derivedPayload.response_format = providerPayload.response_format === undefined
+      ? undefined
+      : cloneStagedManifestResponseFormat(providerPayload.response_format);
+  }
+  return derivedPayload;
+}
+
 function getMaxCompletionTokens(model = process.env.OPENAI_MODEL || "gpt-4.1-mini") {
   return getConfiguredMaxCompletionTokens(model);
 }
@@ -3223,6 +3423,91 @@ function stagedSystemMessage(baseMessages, outputContract) {
     /Return only one JSON object matching schemaVersion 1 and this shape: [^\r\n]+/,
     outputContract,
   );
+  return messages;
+}
+
+function freezeStageBProjectionValue(value, seen = new Set()) {
+  if (!value || typeof value !== "object" || seen.has(value)) return value;
+  seen.add(value);
+  if (Array.isArray(value)) value.forEach((item) => freezeStageBProjectionValue(item, seen));
+  else Object.values(value).forEach((item) => freezeStageBProjectionValue(item, seen));
+  return Object.freeze(value);
+}
+
+function cloneStageBValue(value) {
+  return value === undefined ? value : cloneFunctionalValue(value);
+}
+
+function createStageBProjection(providerPayload, manifest, generationContext = {}, assetManifest = []) {
+  if (!isPlainObject(providerPayload) || !Array.isArray(providerPayload.messages) || !isPlainObject(manifest)) {
+    throw new Error("Stage B projection requires a provider payload and manifest.");
+  }
+  if (generationContext?.stageScope === "backend") {
+    throw new Error("Stage B projection is not used for backend scope.");
+  }
+
+  const responsePattern = /Return only one JSON object matching schemaVersion 1 and this shape: [^\r\n]+/;
+  const systemIndex = providerPayload.messages.findIndex((message) => message?.role === "system");
+  const systemContent = systemIndex >= 0 ? providerPayload.messages[systemIndex]?.content : null;
+  const systemMatch = typeof systemContent === "string" ? systemContent.match(responsePattern) : null;
+  if (!systemMatch || typeof systemMatch.index !== "number") {
+    throw new Error("Stage B projection source messages are missing the staged response contract marker.");
+  }
+
+  const normalizedMessages = providerPayload.messages.map((message) => {
+    if (!isPlainObject(message)) return message;
+    const clonedMessage = { ...message };
+    if (!Array.isArray(message.content)) return clonedMessage;
+    if (message.role !== "user") {
+      clonedMessage.content = cloneFunctionalValue(message.content);
+      return clonedMessage;
+    }
+    clonedMessage.content = message.content
+      .filter((part) => part?.type !== "image_url")
+      .map((part) => {
+        const clonedPart = cloneFunctionalValue(part);
+        if (clonedPart?.type !== "text" || typeof clonedPart.text !== "string") return clonedPart;
+        return {
+          ...clonedPart,
+          text: clonedPart.text
+            .replace(/The next image part is the actual image input\./g, "Use the relevant Stage A analyzed profile and asset ID below.")
+            .replace(/Actual image inputs follow this text in the same order as visualReferences\.[\s\S]*?Project context follows:/, "Visual references were analyzed during Stage A. Use the manifest designProfiles and the relevant asset-specific instructions below.\n\nProject context follows:"),
+        };
+      });
+    return clonedMessage;
+  });
+
+  const manifestFilesByPath = Object.create(null);
+  for (const file of Array.isArray(manifest.files) ? manifest.files : []) {
+    if (file?.path) manifestFilesByPath[file.path] = cloneFunctionalValue(file);
+  }
+  const compactManifestIndex = (Array.isArray(manifest.files) ? manifest.files : [])
+    .map(({ path, language }) => ({ path, language }));
+  const trustedRenderableAssetIds = Object.create(null);
+  for (const asset of Array.isArray(assetManifest) ? assetManifest : []) {
+    if (typeof asset?.assetId === "string"
+      && !["design-reference", "requirements-document"].includes(asset?.purpose)
+      && /^https:\/\//i.test(asset?.trustedReference || "")) {
+      trustedRenderableAssetIds[asset.assetId] = true;
+    }
+  }
+
+  const projection = {
+    messages: normalizedMessages,
+    systemIndex,
+    systemPrefix: systemContent.slice(0, systemMatch.index),
+    systemSuffix: systemContent.slice(systemMatch.index + systemMatch[0].length),
+    manifestFilesByPath,
+    compactManifestIndex,
+    trustedRenderableAssetIds,
+  };
+
+  return freezeStageBProjectionValue(projection);
+}
+
+function materializeStageBProjectionMessages(projection, outputContract) {
+  const messages = cloneFunctionalValue(projection.messages);
+  messages[projection.systemIndex].content = `${projection.systemPrefix}${outputContract}${projection.systemSuffix}`;
   return messages;
 }
 
@@ -4454,7 +4739,7 @@ function normalizeGenerationCandidate(payload, context = {}) {
   }
   const visualSpecification = normalizeVisualSpecification(payload.visualSpecification, context);
   const implementationContract = normalizeBackendImplementationContract(payload.implementationContract);
-  return {
+  const normalized = {
     schemaVersion: payload.schemaVersion,
     project: payload.project,
     files: payload.files,
@@ -4470,6 +4755,50 @@ function normalizeGenerationCandidate(payload, context = {}) {
       ? { implementationContract: implementationContract.contract || payload.implementationContract }
       : {}),
   };
+  attachStageArtifact(normalized, payload.stageArtifact);
+  return normalized;
+}
+
+function generationProjectId(context = {}) {
+  const value = context?.project?.id || context?.project?._id || context?.project?.projectId;
+  return typeof value === "string" && value.trim() ? value.trim() : "unknown-project";
+}
+
+function buildStageArtifactInput(context = {}, {
+  stageScope = null,
+  isFollowUp = false,
+  requestedPaths = [],
+  manifestHash = null,
+} = {}) {
+  return {
+    projectId: generationProjectId(context),
+    requirements: context.requirements || {},
+    generationPlan: context.generationPlan || null,
+    stageScope: stageScope || null,
+    isFollowUp: isFollowUp === true,
+    requestedPaths: [...new Set((Array.isArray(requestedPaths) ? requestedPaths : [])
+      .filter((value) => typeof value === "string")
+      .map((value) => value.replace(/\\/g, "/")))].sort(),
+    ...(typeof manifestHash === "string" ? { manifestHash } : {}),
+  };
+}
+
+function attachStageArtifact(target, artifact) {
+  if (!isPlainObject(target) || !isPlainObject(artifact)) return target;
+  Object.defineProperty(target, "stageArtifact", {
+    value: artifact,
+    enumerable: false,
+    configurable: true,
+  });
+  return target;
+}
+
+function stageFileSummary(files = []) {
+  return (Array.isArray(files) ? files : []).map((file) => ({
+    path: file?.path || null,
+    language: file?.language || null,
+    bytes: typeof file?.content === "string" ? Buffer.byteLength(file.content, "utf8") : null,
+  })).filter((file) => file.path).slice(0, DEFAULT_STAGED_MAX_FILES);
 }
 
 function validateStagedPageOwnership(pageOwnership, manifestFiles, context = {}, visualSpecification = null) {
@@ -5092,7 +5421,9 @@ function makeStagedFilePayload(providerPayload, manifest, requestedFiles, comple
   initialFunctionalPlanIntegration = false,
   onDesignHandoff = null,
   validatedDesignArtifact = null,
+  stageBProjection = null,
 } = {}) {
+  const projectionActive = Boolean(stageBProjection);
   const backendScope = generationContext?.stageScope === "backend";
   const functionalHandoff = buildStageBFunctionalHandoff(
     generationContext?.generationPlan,
@@ -5134,30 +5465,39 @@ function makeStagedFilePayload(providerPayload, manifest, requestedFiles, comple
     : "";
   const functionalImplementationContract = functionalHandoff ? STAGE_B_FUNCTIONAL_HANDOFF_CONTRACT : "";
   const outputContract = `For this Stage B response only, return exactly one JSON object: {"files":[{"path":"exact/requested/path","language":"expected-language","content":"complete file source"}]}. Return exactly these requested paths, in this order: ${JSON.stringify(requestedFiles.map(({ path, language }) => ({ path, language })))}. Do not include other files, project metadata, markdown fences, patches, or explanations. Each file must be complete, non-empty, valid source and fit within ${limits.maxFileBytes} UTF-8 bytes. Preserve the project contract, requirements, package configuration, imports, routes, and asset rules from the shared manifest.${scopeContract}${designImplementationContract}${functionalImplementationContract}${frontendContextContract}${sourceSyntaxContract} ${backendScope ? "" : `${STAGE_B_ASSET_IMPLEMENTATION_CONTRACT} ${STAGE_B_COMPONENT_CSS_CONTRACT}`} For package.json files, the declared runtime dependencies must match the manifest exactly; safe devDependencies or peerDependencies needed by the project are allowed and remain subject to the canonical package safety validator.${declaredIdentityContract} ${backendScope ? "" : "For every requested asset listed in requestedAssets, render it using its exact trustedReference URL in the assigned file; reference IDs and image inputs alone do not render the asset."} ${showcaseContract} ${recovery ? "Targeted recovery: write only this one smaller, concise file, preserve its required behavior and exports, and stay comfortably below the output limit." : ""}`;
-  const messages = stagedSystemMessage(
-    backendScope ? buildBackendStageMessages(stageBProviderPayload.messages, generationContext) : stageBProviderPayload.messages,
-    outputContract,
-  );
+  const messages = projectionActive
+    ? materializeStageBProjectionMessages(stageBProjection, outputContract)
+    : stagedSystemMessage(
+      backendScope ? buildBackendStageMessages(stageBProviderPayload.messages, generationContext) : stageBProviderPayload.messages,
+      outputContract,
+    );
   const user = messages.find((message) => message.role === "user");
   if (!user || !Array.isArray(user.content)) throw new Error("Generation prompt is missing multimodal content parts.");
-  user.content = user.content.filter((part) => part.type !== "image_url").map((part) => part.type === "text" ? {
-    ...part,
-    text: part.text
-      .replace(/The next image part is the actual image input\./g, "Use the relevant Stage A analyzed profile and asset ID below.")
-      .replace(/Actual image inputs follow this text in the same order as visualReferences\.[\s\S]*?Project context follows:/, "Visual references were analyzed during Stage A. Use the manifest designProfiles and the relevant asset-specific instructions below.\n\nProject context follows:"),
-  } : part);
+  if (!projectionActive) {
+    user.content = user.content.filter((part) => part.type !== "image_url").map((part) => part.type === "text" ? {
+      ...part,
+      text: part.text
+        .replace(/The next image part is the actual image input\./g, "Use the relevant Stage A analyzed profile and asset ID below.")
+        .replace(/Actual image inputs follow this text in the same order as visualReferences\.[\s\S]*?Project context follows:/, "Visual references were analyzed during Stage A. Use the manifest designProfiles and the relevant asset-specific instructions below.\n\nProject context follows:"),
+    } : part);
+  }
   const completedByPath = new Map(completedFiles.map((file) => [file.path, file]));
   const existingByPath = new Map((backendScope ? [] : (Array.isArray(existingProjectFiles) ? existingProjectFiles : []))
     .filter((file) => file && typeof file.path === "string" && typeof file.content === "string")
     .map((file) => [file.path, file]));
-  const manifestByPath = new Map(manifest.files.map((file) => [file.path, file]));
+  const manifestByPath = projectionActive
+    ? stageBProjection.manifestFilesByPath
+    : new Map(manifest.files.map((file) => [file.path, file]));
+  const getManifestFile = (path) => projectionActive
+    ? manifestByPath[path]
+    : manifestByPath.get(path);
   const relevantPaths = new Set();
   if (existingByPath.size) {
     const addExistingClosure = (path, seen = new Set()) => {
       if (seen.has(path)) return;
       seen.add(path);
       relevantPaths.add(path);
-      const manifestFile = manifestByPath.get(path);
+      const manifestFile = getManifestFile(path);
       for (const dependency of manifestFile?.dependencies || []) addExistingClosure(dependency, seen);
     };
     requestedFiles.forEach((file) => addExistingClosure(file.path));
@@ -5174,21 +5514,25 @@ function makeStagedFilePayload(providerPayload, manifest, requestedFiles, comple
     ...requestedFiles.map((file) => file.path),
     ...relevantPaths,
   ]);
-  const compactManifestIndex = manifest.files
-    .filter((file) => !backendScope || file.path.startsWith("backend/"))
-    .map(({ path, language }) => ({ path, language }));
+  const compactManifestIndex = projectionActive
+    ? stageBProjection.compactManifestIndex
+    : manifest.files
+      .filter((file) => !backendScope || file.path.startsWith("backend/"))
+      .map(({ path, language }) => ({ path, language }));
   const relevantManifestFiles = [...relevantManifestPaths]
-    .map((path) => manifestByPath.get(path))
+    .map((path) => getManifestFile(path))
     .filter(Boolean)
     .map(({ path, language, purpose, dependencies, assetIds }) => ({
       path, language, purpose, dependencies, assetIds,
     }));
   const requestedAssetIds = new Set(requestedFiles.flatMap((file) => file.assetIds || []));
-  const trustedRenderableAssetIds = new Set(assetManifest
-    .filter((asset) => typeof asset?.assetId === "string"
-      && !["design-reference", "requirements-document"].includes(asset?.purpose)
-      && /^https:\/\//i.test(asset?.trustedReference || ""))
-    .map((asset) => asset.assetId));
+  const trustedRenderableAssetIds = projectionActive
+    ? { has: (assetId) => stageBProjection.trustedRenderableAssetIds[assetId] === true }
+    : new Set(assetManifest
+      .filter((asset) => typeof asset?.assetId === "string"
+        && !["design-reference", "requirements-document"].includes(asset?.purpose)
+        && /^https:\/\//i.test(asset?.trustedReference || ""))
+      .map((asset) => asset.assetId));
   const assignedRenderableAssetIds = new Set([...requestedAssetIds].filter((assetId) => trustedRenderableAssetIds.has(assetId)));
   const designHandoff = backendScope ? null : buildStageBDesignHandoff(manifest, { ...generationContext, requestedFiles }, {
     validatedArtifact: validatedDesignArtifact,
@@ -5200,15 +5544,23 @@ function makeStagedFilePayload(providerPayload, manifest, requestedFiles, comple
   }
   const stageContext = {
     stage: backendScope ? "backend-file-generation" : "file-generation",
-    project: manifest.project,
+    project: projectionActive ? cloneStageBValue(manifest.project) : manifest.project,
     packageConfiguration: backendScope
       ? { backendDependencies: manifest.packageConfiguration?.backendDependencies || {} }
-      : manifest.packageConfiguration,
+      : projectionActive
+        ? cloneStageBValue(manifest.packageConfiguration)
+        : manifest.packageConfiguration,
     ...(!backendScope ? {
-      designProfiles: manifest.designProfiles,
-      layoutIslands: manifest.layoutIslands || { version: 1, islands: [] },
+      designProfiles: projectionActive
+        ? cloneStageBValue(manifest.designProfiles)
+        : manifest.designProfiles,
+      layoutIslands: projectionActive
+        ? cloneStageBValue(manifest.layoutIslands || { version: 1, islands: [] })
+        : (manifest.layoutIslands || { version: 1, islands: [] }),
     } : {}),
-    sharedContracts: manifest.sharedContracts,
+    sharedContracts: projectionActive
+      ? cloneStageBValue(manifest.sharedContracts)
+      : manifest.sharedContracts,
     ...(backendScope ? {
       frontendExpectations: generationContext.backendFrontendExpectations || {
         status: "unavailable",
@@ -5220,9 +5572,9 @@ function makeStagedFilePayload(providerPayload, manifest, requestedFiles, comple
     ...(functionalHandoff ? { functionalHandoff } : {}),
     // Keep the complete path inventory so the model cannot invent project files,
     // but send detailed metadata only for this batch and its direct prerequisites.
-    manifestFileIndex: compactManifestIndex,
+    manifestFileIndex: compactManifestIndex.map((file) => ({ ...file })),
     relevantManifestFiles,
-    completedDependencyFiles: relevantFiles,
+    completedDependencyFiles: relevantFiles.map((file) => cloneFunctionalValue(file)),
     // requested-file metadata is already present in relevantManifestFiles. Keep
     // this ordered list to the path/language pair needed for the response
     // contract, avoiding a second copy of purpose/dependency/asset metadata.
@@ -5262,7 +5614,7 @@ function makeStagedFilePayload(providerPayload, manifest, requestedFiles, comple
     // page/component batch remains the authoritative visual implementation.
     if (!reference || !batchCanUseAssetImageInputs) continue;
     user.content.push({ type: "text", text: `Relevant image reference ${assetId}: use only for the manifest-assigned file purpose.` });
-    user.content.push(reference.image);
+    user.content.push(cloneFunctionalValue(reference.image));
     attachedAssetIds.add(assetId);
     attachedImagePartCount += 1;
   }
@@ -5385,6 +5737,38 @@ function validateStagedFileResponse(response, requestedFiles, limits, packageCon
   };
 }
 
+function validateStagedBatchSource(files, { stageScope = null } = {}) {
+  const structural = validateGeneratedFileUpdates(files);
+  const sourceFiles = structural.valid ? structural.value : (Array.isArray(files) ? files : []);
+  const issues = [
+    ...(structural.valid ? [] : structural.errors),
+    ...validateFrontendSourceSyntax(sourceFiles),
+    ...validateCssSyntax(sourceFiles),
+    ...validateBackendSourceSyntax(sourceFiles),
+  ];
+  const unique = [];
+  const seen = new Set();
+  for (const issue of issues) {
+    const key = JSON.stringify({
+      code: issue?.code,
+      file: issue?.file,
+      path: issue?.path,
+      line: issue?.line,
+      column: issue?.column,
+      message: issue?.message,
+    });
+    if (seen.has(key)) continue;
+    seen.add(key);
+    unique.push(issue);
+  }
+  return {
+    valid: unique.length === 0,
+    stageScope: stageScope || "all",
+    issues: unique,
+    files: sourceFiles,
+  };
+}
+
 function normalizeStagedFileEntries(entries, generationId) {
   if (!Array.isArray(entries)) {
     throw stagedError("Staged generation could not assemble a valid file collection.", "STAGED_FILE_INVALID", {
@@ -5489,6 +5873,8 @@ function selectStagedProviderFiles(files, { allowDeterministicReadme = true } = 
 
 function ensureGeneratedReadme(payload) {
   if (!isPlainObject(payload) || !Array.isArray(payload.files)) return payload;
+  const artifact = payload.stageArtifact;
+  const preserve = (value) => attachStageArtifact(value, artifact);
   const readmeIndex = payload.files.findIndex((file) => isPlainObject(file)
     && typeof file.path === "string" && file.path.toLowerCase() === "readme.md");
   if (readmeIndex >= 0) {
@@ -5496,9 +5882,9 @@ function ensureGeneratedReadme(payload) {
     if (existing.path === "README.md") return payload;
     const files = payload.files.slice();
     files[readmeIndex] = { ...existing, path: "README.md" };
-    return { ...payload, files };
+    return preserve({ ...payload, files });
   }
-  return { ...payload, files: [...payload.files, createGeneratedReadme(payload.project, payload.files)] };
+  return preserve({ ...payload, files: [...payload.files, createGeneratedReadme(payload.project, payload.files)] });
 }
 
 function mergeFollowUpFileUpdates(payload, context) {
@@ -5939,6 +6325,7 @@ async function planValidatedStagedManifest({
   let manifestCorrectionRequired = false;
   let manifestCorrectionAttemptCount = 0;
   let manifestCorrectionRevalidated = null;
+  let manifestSchemaFingerprint = "staged-manifest-v1";
   if (targetedFollowUp) {
     manifest = normalizeStagedManifest(followUpScope.manifest, context);
     manifestLayoutIslandsProvided = Object.prototype.hasOwnProperty.call(manifest || {}, "layoutIslands");
@@ -5973,6 +6360,7 @@ async function planValidatedStagedManifest({
     const manifestPayload = makeStagedManifestPayload(providerPayload, providerPayload.model, limits, context, {
       initialFunctionalPlanIntegration,
     });
+    manifestSchemaFingerprint = stagedPayloadDiagnostics.get(manifestPayload)?.stagedManifestSchemaFingerprint || manifestSchemaFingerprint;
     const initialProviderDiagnosticState = {};
     const rawInitialManifest = await runGenerationPhase({
       generationId,
@@ -6183,9 +6571,53 @@ async function planValidatedStagedManifest({
       callBudget,
     });
   }
+  const manifestArtifactInput = buildStageArtifactInput(context, {
+    stageScope,
+    isFollowUp,
+    requestedPaths: hasFollowUpSelection ? followUpScope.requestedFiles.map((file) => file.path) : [],
+  });
+  const manifestArtifact = createStageArtifact({
+    stage: "stage-a-manifest",
+    generationId,
+    projectId: generationProjectId(context),
+    input: manifestArtifactInput,
+    output: manifest,
+    schemaFingerprint: manifestSchemaFingerprint,
+    payload: {
+      schemaVersion: manifest?.schemaVersion,
+      project: manifest?.project,
+      declaredFileCount: Array.isArray(manifest?.files) ? manifest.files.length : 0,
+      entrypoints: manifest?.project?.entrypoints || {},
+      correctionApplied: manifestCorrectionAttemptCount > 0,
+    },
+    diagnostics: manifestCheck.diagnostics,
+    completionCriteria: {
+      manifestValid: manifestCheck.valid === true,
+      ownershipValidated: true,
+      dependenciesValidated: true,
+      correctionAttemptCount: manifestCorrectionAttemptCount,
+    },
+  });
+  const manifestArtifactCheck = validateStageArtifact(manifestArtifact, {
+    stage: "stage-a-manifest",
+    generationId,
+    projectId: generationProjectId(context),
+    input: manifestArtifactInput,
+    output: manifest,
+    schemaFingerprint: manifestSchemaFingerprint,
+  });
+  if (!manifestArtifactCheck.valid) {
+    throw stagedError("The validated manifest artifact could not be safely bound to this generation.", "STAGE_ARTIFACT_INVALID", {
+      generationId,
+      phase: manifestPhase,
+      stage: "staged-manifest-artifact",
+      issueCodes: manifestArtifactCheck.issues,
+    });
+  }
   return {
     manifest,
     manifestCheck,
+    manifestArtifact,
     designSystemArtifact: manifest.visualSpecification || null,
     manifestLayoutIslandsProvided,
     manifestPhase,
@@ -6227,7 +6659,29 @@ async function generateProjectStaged({ context, providerPayload, fileProviderPay
     hasFollowUpSelection,
     targetedFollowUp,
     stagedBatchSize,
+    manifestArtifact,
   } = manifestPlan;
+
+  const manifestArtifactInput = buildStageArtifactInput(context, {
+    stageScope,
+    isFollowUp,
+    requestedPaths: hasFollowUpSelection ? followUpScope.requestedFiles.map((file) => file.path) : [],
+  });
+  const manifestArtifactCheck = validateStageArtifact(manifestArtifact, {
+    stage: "stage-a-manifest",
+    generationId,
+    projectId: generationProjectId(context),
+    input: manifestArtifactInput,
+    output: manifest,
+  });
+  if (!manifestArtifactCheck.valid) {
+    throw stagedError("The staged manifest artifact does not belong to this generation.", "STAGE_ARTIFACT_INVALID", {
+      generationId,
+      phase: manifestPhase,
+      stage: "staged-manifest-artifact",
+      issueCodes: manifestArtifactCheck.issues,
+    });
+  }
 
   // Initial legacy staged generation has one final scope boundary immediately
   // before Stage B selection. Keep follow-ups and integrated staged generation
@@ -6306,6 +6760,28 @@ async function generateProjectStaged({ context, providerPayload, fileProviderPay
   });
   const providerFilesForGeneration = providerFileSelection.files;
   const batches = planStagedFileBatches(providerFilesForGeneration, stagedBatchSize);
+  const projectionEligible = isFollowUp === false
+    && stageScope === null
+    && initialFunctionalPlanIntegration === false
+    && !followUpScope
+    && fileProviderPayload === providerPayload;
+  let stageBProjection = null;
+  if (projectionEligible) {
+    try {
+      stageBProjection = createStageBProjection(providerPayload, manifest, payloadContext, context.assetManifest || []);
+    } catch (error) {
+      logGenerationDiagnostic({
+        generationId,
+        phase: "staged-file-generation",
+        event: "stage-b-projection-fallback",
+        scope: "local-projection",
+        outcome: "fallback",
+        reason: "projection-construction-failed",
+        errorType: error?.name || "Error",
+      }, callBudget?.diagnosticSink);
+      stageBProjection = null;
+    }
+  }
   const assetBatchHandoffs = [];
   const publishAssetHandoff = () => {
     try {
@@ -6474,6 +6950,7 @@ async function generateProjectStaged({ context, providerPayload, fileProviderPay
     const filePayload = makeStagedFilePayload(fileProviderPayload, manifest, requestedFiles, generated, imageReferences, limitsWithOutput, recovery, stageScope === "backend" ? [] : (context.assetManifest || []), stageScope === "backend" ? [] : (hasFollowUpSelection ? context.existingGeneratedFiles : []), payloadContext, {
       initialFunctionalPlanIntegration: functionalPlanEnabled,
       validatedDesignArtifact: designSystemArtifact,
+      stageBProjection,
       onDesignHandoff: functionalPlanEnabled ? (handoff) => {
         if (!handoff) return;
         const signature = JSON.stringify(handoff);
@@ -6811,6 +7288,30 @@ async function generateProjectStaged({ context, providerPayload, fileProviderPay
       finishRequestDiagnostic("failure", validationError);
       throw validationError;
     }
+    const sourcePreflight = validateStagedBatchSource(checked.files, { stageScope });
+    if (!sourcePreflight.valid) {
+      const validationDiagnostics = sourcePreflight.issues.slice(0, 24).map((issue) => ({
+        code: typeof issue?.code === "string" ? issue.code : "STAGED_BATCH_SOURCE_INVALID",
+        path: issue?.path || issue?.file || null,
+        file: issue?.file || null,
+        line: Number.isInteger(issue?.line) ? issue.line : null,
+        column: Number.isInteger(issue?.column) ? issue.column : null,
+        reason: issue?.message || "Generated batch source failed local preflight validation.",
+        ...(issue?.detectionRule ? { detectionRule: issue.detectionRule } : {}),
+      }));
+      const validationError = stagedError("The generated file batch failed local source validation. Retry generation.", "STAGED_BATCH_SOURCE_INVALID", {
+        generationId,
+        phase,
+        stage: "staged-file-source-preflight",
+        providerErrorCategory: "validation_error",
+        issueCodes: [...new Set(sourcePreflight.issues.map((issue) => issue?.code).filter((code) => typeof code === "string"))],
+        affectedFiles: validationDiagnostics.map((issue) => issue.path || issue.file).filter(Boolean),
+        validationDiagnostics,
+      });
+      stagedRequestBudget.fail(activeReservationId);
+      finishRequestDiagnostic("failure", validationError);
+      throw validationError;
+    }
     if (stageScope === "backend" && checked.implementationContractPresent && checked.implementationContract) {
       implementationContractDeclarations.push(checked.implementationContract);
     }
@@ -6895,6 +7396,47 @@ async function generateProjectStaged({ context, providerPayload, fileProviderPay
       generationId,
     );
   }
+  const fileStageArtifactInput = buildStageArtifactInput(context, {
+    stageScope,
+    isFollowUp,
+    requestedPaths: filesForGeneration.map((file) => file.path),
+    manifestHash: manifestArtifact.outputHash,
+  });
+  const fileStageArtifact = createStageArtifact({
+    stage: stageScope === "backend" ? "stage-b-backend" : "stage-b-files",
+    generationId,
+    projectId: generationProjectId(context),
+    input: fileStageArtifactInput,
+    output: normalizedCandidate.files,
+    schemaFingerprint: stageScope === "backend" ? "staged-backend-files-v1" : "staged-file-batch-v1",
+    payload: {
+      manifestArtifactId: manifestArtifact.artifactId,
+      declaredFileCount: manifestCheck.orderedFiles.length,
+      requestedFiles: filesForGeneration.map((file) => file.path).slice(0, DEFAULT_STAGED_MAX_FILES),
+      files: stageFileSummary(normalizedCandidate.files),
+    },
+    completionCriteria: {
+      responseEnvelopeValidated: true,
+      sourcePreflightValidated: true,
+      completeDeclaredSelection: missingDeclaredFiles.length === 0,
+    },
+  });
+  const fileStageArtifactCheck = validateStageArtifact(fileStageArtifact, {
+    stage: stageScope === "backend" ? "stage-b-backend" : "stage-b-files",
+    generationId,
+    projectId: generationProjectId(context),
+    input: fileStageArtifactInput,
+    output: normalizedCandidate.files,
+  });
+  if (!fileStageArtifactCheck.valid) {
+    throw stagedError("The staged file artifact could not be safely bound to the accepted manifest.", "STAGE_ARTIFACT_INVALID", {
+      generationId,
+      phase: "staged-file-assembly",
+      stage: "staged-file-artifact",
+      issueCodes: fileStageArtifactCheck.issues,
+    });
+  }
+  attachStageArtifact(normalizedCandidate, fileStageArtifact);
   return normalizedCandidate;
 }
 
@@ -7239,11 +7781,15 @@ function applyQualityRepairPatch(candidate, patch, context = {}, issues = []) {
     for (const [referenceId, profile] of updates) profilesById.set(referenceId, { ...profilesById.get(referenceId), ...profile });
     designProfiles = [...profilesById.values()];
   }
-  return {
+  const repairedCandidate = {
     ...candidate,
     files,
     designProfiles,
   };
+  // Stage B artifacts are non-enumerable identity metadata. Preserve the
+  // original validated boundary across targeted quality transformations so
+  // legacy-staged completion can authorize the same candidate lineage.
+  return attachStageArtifact(repairedCandidate, candidate?.stageArtifact);
 }
 
 async function repairCandidateOnce(candidate, validationResult, context = {}, {
@@ -8343,7 +8889,7 @@ function validateCandidate(candidate, context = {}, options = {}) {
     return attachValidationValue(result, structural.value || null, null);
   }
 
-  const validatedCandidate = structural.value;
+  const validatedCandidate = attachStageArtifact(structural.value, candidate?.stageArtifact);
   if (!options.isFollowUp) {
     const backendScopeViolations = inspectFrontendOnlyBackendScope(validatedCandidate, context.generationPlan);
     if (backendScopeViolations.length) {
@@ -8836,6 +9382,7 @@ async function generateCandidate(plan, context, {
   isFollowUp = false,
   initialFunctionalPlanIntegration = false,
   state = {},
+  diagnosticSink = null,
 } = {}) {
   const {
     providerPayload,
@@ -8849,8 +9396,16 @@ async function generateCandidate(plan, context, {
   const followUpScope = isFollowUp ? planFollowUpScope(context, stagedLimits) : null;
   state.followUpScope = followUpScope;
   state.usedStagedGeneration = routing.strategy === "staged" || Boolean(followUpScope);
+  logGenerationRoutingDiagnostic({
+    generationId,
+    executor: state.usedStagedGeneration ? "legacy-staged" : "whole-project",
+    selectionReason: followUpScope ? "follow-up-scope" : routing.reason,
+    isFollowUp,
+    diagnosticSink,
+  });
   const fileProviderPayload = followUpScope
-    ? buildProviderPayload(Object.fromEntries(Object.entries(context).filter(([key]) => key !== "existingGeneratedFiles")), providerPayload.model)
+    ? (deriveTargetedFollowUpFileProviderPayload(providerPayload)
+      || buildProviderPayload(Object.fromEntries(Object.entries(context).filter(([key]) => key !== "existingGeneratedFiles")), providerPayload.model))
     : providerPayload;
 
   const runStaged = () => runGenerationPhase({
@@ -8914,6 +9469,14 @@ async function generateCandidate(plan, context, {
         maxFiles: stagedLimits.maxFiles,
       }));
       state.usedStagedGeneration = true;
+      logGenerationRoutingDiagnostic({
+        generationId,
+        executor: "legacy-staged",
+        selectionReason: routing.reason,
+        fallbackReason: "provider-token-limit",
+        isFollowUp,
+        diagnosticSink,
+      });
       payload = await runStaged();
     }
   }
@@ -8932,6 +9495,14 @@ async function generateCandidate(plan, context, {
       maxFiles: stagedLimits.maxFiles,
     }));
     state.usedStagedGeneration = true;
+    logGenerationRoutingDiagnostic({
+      generationId,
+      executor: "legacy-staged",
+      selectionReason: routing.reason,
+      fallbackReason: "malformed-file-collection",
+      isFollowUp,
+      diagnosticSink,
+    });
     payload = await runStaged();
   }
 
@@ -8963,6 +9534,14 @@ async function generateCandidate(plan, context, {
         maxFiles: stagedLimits.maxFiles,
       }));
       state.usedStagedGeneration = true;
+      logGenerationRoutingDiagnostic({
+        generationId,
+        executor: "legacy-staged",
+        selectionReason: routing.reason,
+        fallbackReason: "missing-required-files",
+        isFollowUp,
+        diagnosticSink,
+      });
       payload = await runStaged();
       payload = normalizeGenerationCandidate(payload, context);
       payload = ensureGeneratedReadme(payload);
@@ -8990,12 +9569,17 @@ async function generateProject(context, { generationId = randomUUID(), deadlineA
   });
   const { providerPayload, routing, downstreamReserve, callBudget } = plan;
   if (!isFollowUp) {
-    const requirementsAdmission = assessRequirementsBudget(context, {
+    const requirementsAdmission = runSynchronousGenerationPhase({
+      generationId,
+      phase: "requirements-admission",
+      deadlineAt: generationDeadline,
+      callBudget,
+    }, () => assessRequirementsBudget(context, {
       deadlineAt: generationDeadline,
       limits: plan.stagedLimits,
       downstreamReserve,
       forceStaged: stagedIntegrationEnabled,
-    });
+    }));
     logGenerationDiagnostic({
       kind: "budget",
       generationId,
@@ -9026,6 +9610,29 @@ async function generateProject(context, { generationId = randomUUID(), deadlineA
       });
     }
   }
+  const executorSelection = selectGenerationExecutor({
+    generationMode: process.env.GENERATION_MODE,
+    isFollowUp,
+    stagedIntegrationEnabled,
+    routing,
+    simpleEligible: !isFollowUp,
+  });
+  if (executorSelection.executor === "simple-staged") {
+    logGenerationRoutingDiagnostic({
+      generationId,
+      executor: executorSelection.executor,
+      requestedMode: executorSelection.requestedMode,
+      selectionReason: executorSelection.selectionReason,
+      fallbackReason: executorSelection.fallbackReason,
+      isFollowUp: executorSelection.isFollowUp,
+      diagnosticSink,
+    });
+    throw new ProjectGenerationError(
+      "Simple generation mode is selected, but the simple executor is not implemented yet.",
+      "SIMPLE_EXECUTOR_NOT_IMPLEMENTED",
+      { generationId, phase: "generation-routing", stage: "generation-routing" },
+    );
+  }
   const planBackendRequirement = generationPlanRequiresBackend(context.generationPlan);
   diagnosticSink?.setGenerationScope?.(
     planBackendRequirement === true ? "mern" : planBackendRequirement === false ? "frontend-only" : "unknown",
@@ -9050,6 +9657,13 @@ async function generateProject(context, { generationId = randomUUID(), deadlineA
   let payload;
   if (stagedIntegrationEnabled) {
     generationState.usedStagedGeneration = true;
+    logGenerationRoutingDiagnostic({
+      generationId,
+      executor: "integrated-staged",
+      selectionReason: "server-feature-flag",
+      isFollowUp,
+      diagnosticSink,
+    });
     payload = await generateProjectStagedIntegratedForInitial(plan, context, {
       apiKey,
       generationId,
@@ -9065,6 +9679,7 @@ async function generateProject(context, { generationId = randomUUID(), deadlineA
       isFollowUp,
       initialFunctionalPlanIntegration: !isFollowUp,
       state: generationState,
+      diagnosticSink,
     });
   }
   if (stagedIntegrationEnabled) return payload;
@@ -9102,18 +9717,18 @@ async function generateProject(context, { generationId = randomUUID(), deadlineA
   let validation = runSynchronousGenerationPhase({ generationId, phase: "candidate-validation", deadlineAt: generationDeadline, callBudget, resultOutcome: candidateValidationOutcome }, () => validateCandidate(payload, context, validationOptions()));
   throwCandidateValidationFailure(validation);
   let layoutCheck = validation.layoutCheck;
-  payload = { ...payload, files: validation.value.files };
+  payload = attachStageArtifact({ ...payload, files: validation.value.files }, payload.stageArtifact);
 
   // Repair genuinely missing imported CSS before asking the model to repair
   // unrelated quality findings. This deterministic helper never overwrites an
   // existing file and never masks missing JavaScript modules or case errors.
   const initialStylesheetRepair = repairMissingStylesheets(validation.value.files, payload.designProfiles);
   if (initialStylesheetRepair.added.length) {
-    payload = { ...payload, files: initialStylesheetRepair.files };
+    payload = attachStageArtifact({ ...payload, files: initialStylesheetRepair.files }, payload.stageArtifact);
     validation = runSynchronousGenerationPhase({ generationId, phase: "candidate-validation", deadlineAt: generationDeadline, callBudget, resultOutcome: candidateValidationOutcome }, () => validateCandidate(payload, context, validationOptions()));
     throwCandidateValidationFailure(validation);
     layoutCheck = validation.layoutCheck;
-    payload = { ...payload, files: validation.value.files };
+    payload = attachStageArtifact({ ...payload, files: validation.value.files }, payload.stageArtifact);
     console.info("Generated missing imported stylesheet before quality repair:", JSON.stringify({ generationId, phase: "initial-generation", addedFileCount: initialStylesheetRepair.added.length }));
   }
 
@@ -9194,7 +9809,7 @@ async function generateProject(context, { generationId = randomUUID(), deadlineA
         if (repairBlockingIssues.some((issue) => issue.category === "asset")) recordAssetUsageDiagnostic(validation, "failure");
         throw new Error("Repair output validation failed.");
       }
-      payload = { ...payload, files: validation.value.files };
+      payload = attachStageArtifact({ ...payload, files: validation.value.files }, payload.stageArtifact);
       const remainingIssues = validation.blockingIssues.filter((issue) => issue.category === "quality" && issue.code !== "PROFILE_CONFIGURATION_MISMATCH");
       const remainingProfileIssues = validation.blockingIssues.filter((issue) => issue.code === "PROFILE_CONFIGURATION_MISMATCH");
       const remainingOutcomeIssues = validation.blockingIssues.filter((issue) => issue.category === "outcome");
@@ -9397,8 +10012,10 @@ async function generateProject(context, { generationId = randomUUID(), deadlineA
         status: "passed",
         eligibleForCompletion: true,
         generationId,
+        projectId: generationProjectId(context),
         candidate: validation.value,
         candidateValidation: validation,
+        stageArtifact: validation.value?.stageArtifact || payload.stageArtifact || null,
       },
       enumerable: false,
       configurable: true,
@@ -9412,6 +10029,7 @@ module.exports = {
   ProjectGenerationError,
   describeRepairFailure,
   buildProviderPayload,
+  deriveTargetedFollowUpFileProviderPayload,
   createProviderMessages,
   buildColorRequirementContract,
   buildResponsiveDeviceContract,
@@ -9443,12 +10061,20 @@ module.exports = {
   createProviderCallBudget,
   runGenerationPhase,
   logGenerationDiagnostic,
+  logGenerationRoutingDiagnostic,
+  classifyGenerationMode,
+  selectGenerationExecutor,
+  validateStagedBatchSource,
   normalizeProviderUsage,
   mergeFollowUpFileUpdates,
   planFollowUpScope,
   parseFollowUpPackageConfiguration,
   getProviderTimeoutMs,
   getGenerationBudgetMs,
+  createFinalizationAccounting,
+  FINALIZATION_RESERVE_HYPOTHESIS_MS,
+  FINALIZATION_MANDATORY_PHASES,
+  FINALIZATION_OPTIONAL_PHASES,
   assessGenerationComplexity,
   createGenerationPlan,
   generateCandidate,
@@ -9479,6 +10105,7 @@ module.exports = {
   logStagedAssetOwnershipDiagnostics,
   normalizeGenerationCandidate,
   summarizeManifestShape,
+  createStageBProjection,
   makeStagedFilePayload,
   buildStagedFileResponseFormat,
   createStagedFileResponseFormatSnapshot,
