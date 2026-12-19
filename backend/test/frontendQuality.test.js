@@ -1363,7 +1363,7 @@ test("native shells and fully assigned query views prove pages without treating 
     app: 'export default function App(){return <Shell><Routes><Route path="/" element={<Home/>}/><Route path="/about" element={<About/>}/><Route path="*" element={<p>Missing</p>}/></Routes></Shell>}',
   });
   const home = 'import {load} from "./api.js"; function Shop(){return <p>Shop</p>} export default function Home(){let content; if(shop) content=<Shop/>; else content=<h1>Home</h1>; return <div>{content}</div>}';
-  const shell = 'export default function Shell({children}){return <div><main>{children}</main></div>}';
+  const shell = 'import {Link} from "react-router-dom"; import {Heart} from "lucide-react"; export default function Shell({children}){return <div><Link to="/"><Heart/>Home</Link><main>{children}</main></div>}';
   files.push({ path: "frontend/src/About.jsx", content: "export default function About(){return <main>About</main>}" },
     { path: "frontend/src/Home.jsx", content: home }, { path: "frontend/src/Shell.jsx", content: shell },
     { path: "frontend/src/api.js", content: 'export const message = "Orders require a connection";export function load(){return fetch("/api/items")}' });

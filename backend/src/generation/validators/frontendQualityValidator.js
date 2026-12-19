@@ -1810,7 +1810,9 @@ function inspectReturnedJsx(expression, ownerAnalysis, analyses, evidence = null
       return;
     }
     const binding = ownerAnalysis.imports.get(name);
-    if (/^[a-z]/.test(name) || isTransparentWrapper(binding)) {
+    const routerLink = hasSupportedReactRouterBinding(ownerAnalysis, name, "Link")
+      || hasSupportedReactRouterBinding(ownerAnalysis, name, "NavLink");
+    if (/^[a-z]/.test(name) || isTransparentWrapper(binding) || (routerLink && !state.insideRoutes)) {
       for (const child of node.children || []) visit(child, state);
       return;
     }
