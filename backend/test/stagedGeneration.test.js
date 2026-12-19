@@ -8878,3 +8878,33 @@ test("hosted continuation revalidates the saved prefix and never regenerates suc
     assert.equal(new Set(stages).size, 4);
   });
 });
+
+test("hosted batch content failures retry once with a clean request and count both attempts", async () => {
+  await withProvider(async () => {
+    const brief = { ...context(), requirements: { pages: ["Home"], devices: ["Desktop", "Mobile"] } };
+    const stop = new Error("step");
+    let previous = null;
+    let attempts = 0;
+    global.fetch = async (_url, options) => {
+      const body = JSON.parse(options.body);
+      if (body.messages[0].content.includes("Stage A manifest response only")) return successResponse(manifest());
+      attempts++;
+      assert.ok(!options.body.includes("forbidden-test-string"));
+      const requested = requestedFilesFromBody(body);
+      return successResponse({ files: requested.map(({ path, language }) => ({
+        path, language, content: sourceByPath[path] + '\nconst API_KEY = "forbidden-test-string";',
+      })) });
+    };
+    const run = () => generateProject(brief, {
+      continuation: { previous, pause(state) { previous = JSON.parse(JSON.stringify(state)); throw stop; } },
+    });
+    await assert.rejects(run(), (error) => error === stop);
+    await assert.rejects(run(), (error) => error === stop);
+    assert.equal(previous.retry, true);
+    assert.equal(previous.calls, 2);
+    assert.deepEqual(previous.groups, []);
+    assert.ok(!JSON.stringify(previous).includes("forbidden-test-string"));
+    await assert.rejects(run(), { code: "STAGED_FILE_INVALID" });
+    assert.equal(attempts, 2);
+  });
+});

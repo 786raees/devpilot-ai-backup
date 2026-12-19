@@ -2783,11 +2783,39 @@ function isClientOnlyRouteTree(sourceFiles, composition) {
 // A shared API module may sit behind context or hook calls. For route
 // compatibility only, inventory every direct fetch in the source tree. This
 // over-approximates calls and does not establish that a feature is reachable.
+// A locally declared helper returning only { signal } cannot override method.
+// Reject shadowing, aliases, other keys, unknown spreads and reassignment.
+function signalOnlySpread(property, ast) {
+  const call = property.argument;
+  if (property.type !== "SpreadElement" || call?.type !== "CallExpression" || call.callee.type !== "Identifier") return false;
+  const name = call.callee.name;
+  const fn = ast.program.body.find((n) => n.type === "FunctionDeclaration" && n.id?.name === name);
+  if (!fn || fn.async || fn.generator || fn.body.body.length !== 1 || bindingIsMutated(ast, name)) return false;
+  const [statement] = fn.body.body;
+  if (statement.type !== "ReturnStatement" || statement.argument?.type !== "ObjectExpression"
+    || statement.argument.properties.length !== 1) return false;
+  const [field] = statement.argument.properties;
+  if (field.type !== "ObjectProperty" || field.computed || field.key.name !== "signal") return false;
+  const knownCalls = new Set();
+  walkFrontendAst(ast, (n) => {
+    if (n.type === "CallExpression" && n.callee.name === name) knownCalls.add(n.callee);
+  });
+  let unsafe = false;
+  walkFrontendAst(ast, (n) => {
+    if (n.type === "Identifier" && n.name === name && n !== fn.id && n !== call.callee) {
+      // Multiple direct invocations are fine, other bindings are not.
+      if (!knownCalls.has(n)) unsafe = true;
+    }
+  });
+  return !unsafe;
+}
+
 function staticModuleRequests(files, composition, state) {
   if (!composition.routes.some((route) => route.status === "implemented")
     || composition.evidence.ambiguities.some(({ code }) =>
       !["UNSUPPORTED_NATIVE_ELEMENT_CHILD", "COMPONENT_RESOLUTION_INCONCLUSIVE",
-        "UNSUPPORTED_ROUTE_COMPOSITION", "COMPONENT_RETURN_UNSUPPORTED", "UNRESOLVED_NATIVE_ELEMENT_CHILD"].includes(code))) return false;
+        "UNSUPPORTED_ROUTE_COMPOSITION", "COMPONENT_RETURN_UNSUPPORTED", "UNRESOLVED_NATIVE_ELEMENT_CHILD",
+        "UNSUPPORTED_JSX_EXPRESSION"].includes(code))) return false;
   const { byPath, reached, unresolved } = findReachableFrontendFiles(files);
   if (unresolved.length) return false;
   const calls = [];
@@ -2815,7 +2843,10 @@ function staticModuleRequests(files, composition, state) {
       const prefix = url?.type === "TemplateLiteral" ? url.quasis[0].value.cooked : null;
       const path = url?.type === "StringLiteral" ? url.value.split("?")[0]
         : prefix?.includes("?") ? prefix.split("?")[0] : null;
-      const method = fetchMethod(node.arguments);
+      const [target, options] = node.arguments;
+      const method = node.arguments.length === 2 && options.type === "ObjectExpression"
+        ? fetchMethod([target, { ...options, properties: options.properties.filter((property) => !signalOnlySpread(property, analysis.ast)) }])
+        : fetchMethod(node.arguments);
       if (!path || !/^\/api(?:\/[a-zA-Z0-9_-]+)+$/.test(path) || method.status !== "resolved"
         || !reached.has(filePath) || !/\.[cm]?[jt]s$/.test(filePath)) return;
       calls.push({ node, analysis, method: method.method, path });

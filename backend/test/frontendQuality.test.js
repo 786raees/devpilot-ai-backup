@@ -1372,7 +1372,17 @@ test("native shells and fully assigned query views prove pages without treating 
   assert.deepEqual(pages(), []);
   assert.equal(facts().complete, true);
   assert.equal(facts().requests[0].path, "/api/items");
-  files.at(-1).content += ';require("unresolved")';
+  const api = files.at(-1);
+  const original = api.content;
+  api.content = 'function opts(o){return {signal:o.signal}} export function load(o){return fetch("/api/items",{method:"GET", ...opts(o)})}';
+  assert.equal(facts().complete, true);
+  for (const mutation of ['method:"DELETE"', '...o', 'signal:o.signal,method:o.method']) {
+    const safe = api.content;
+    api.content = safe.replace("signal:o.signal", mutation);
+    assert.equal(facts().complete, false);
+    api.content = safe;
+  }
+  api.content = original + ';require("unresolved")';
   assert.equal(facts().complete, false);
   files.at(-2).content = shell.replace("<main>", "<main hidden>");
   assert.ok(pages().length);
