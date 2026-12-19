@@ -1065,9 +1065,10 @@ function collectModuleMetadata(filePath, ast, requireBindingSafe) {
       const forward404 = fn.params.length === 3 && fn.body.body.length === 1
         && call?.type === "CallExpression" && call.callee.name === fn.params[2].name
         && call.arguments[0]?.type === "NewExpression" && call.arguments[0].arguments[0]?.value === 404;
-      const response = last?.argument?.callee?.object;
-      const sendsError = fn.params.length === 4 && last?.type === "ReturnStatement"
-        && memberName(last.argument?.callee) === "json" && response?.type === "CallExpression"
+      const terminal = last?.type === "ReturnStatement" ? last.argument : last?.expression;
+      const response = terminal?.callee?.object;
+      const sendsError = fn.params.length === 4 && terminal?.type === "CallExpression"
+        && memberName(terminal.callee) === "json" && response?.type === "CallExpression"
         && memberName(response.callee) === "status" && response.callee.object.name === fn.params[2].name;
       return forward404 || sendsError ? [fn.id.name] : [];
     })),
@@ -1482,6 +1483,7 @@ function hasSchemaModel(ast, aliases) {
 function containsSchemaModel(statements, aliases) {
   const schemas = new Map();
   for (const statement of statements) {
+    if (statement?.type === "ExportDefaultDeclaration" && isSchemaModelCall(statement.declaration, aliases, schemas)) return true;
     if (statement?.type === "ReturnStatement" && isSchemaModelCall(statement.argument, aliases, schemas)) return true;
     const declaration = statement;
     if (declaration?.type !== "VariableDeclaration" || declaration.kind !== "const") continue;

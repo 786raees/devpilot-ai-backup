@@ -1075,6 +1075,8 @@ test("static Express path arrays and terminal error handlers preserve route evid
   const facts = () => collectBackendRouteFacts({ files, backendEntrypoint });
   assert.deepEqual(facts().ambiguities, []);
   assert.deepEqual(facts().routes.map((route) => route.path).sort(), ["/about", "/faq"]);
+  files[1].content = files[1].content.replace("return res.status", "res.status");
+  assert.deepEqual(facts().ambiguities, []);
   files[0].content = source.replace('"/faq"', "unknownPath");
   assert.ok(facts().ambiguities.length);
   files[0].content = source;
@@ -1093,6 +1095,9 @@ test("only invoked schema factories establish persistence", () => {
   const check = (content) => evaluateBackendCapabilityEvidence({ generationPlan, files: [{ path, content }], backendEntrypoint: path }).valid;
   assert.equal(check(source), false);
   assert.equal(check(source + " export const Product = productModel();"), true);
+  const direct = 'import mongoose from "mongoose";const schema = new mongoose.Schema({name:String});';
+  assert.equal(check(direct + 'export default mongoose.models.Product || mongoose.model("Product", schema);'), true);
+  assert.equal(check(direct + 'export default mongoose.models.Product || mongoose.model("Product", unrelated);'), false);
 });
 
 test("header setters and conditional static documents are distinct from dynamic API routing", () => {
