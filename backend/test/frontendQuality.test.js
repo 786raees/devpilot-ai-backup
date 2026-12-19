@@ -1304,3 +1304,33 @@ test("named React wrappers expose direct page routes without counting a wildcard
   files[1].content = files[1].content.replace("<Events/>", "<Home/>");
   assert.equal(check(["Home", "Events"])[0].code, "REQUESTED_PAGE_EVIDENCE_INCONCLUSIVE");
 });
+
+test("context forwarding and shared API calls require concrete render and transport evidence", () => {
+  const { collectFrontendRequestFacts, findRequestedPageCompletionIssues } = require("../src/generation/validators/frontendQualityValidator");
+  const entry = "frontend/src/main.jsx";
+  const files = frontendFiles({
+    main: 'import { createRoot } from "react-dom/client"; import App from "./App.jsx"; createRoot(root).render(<App />);',
+    appImports: 'import { Routes, Route } from "react-router-dom"; import Home from "./Home.jsx"; import Events from "./Events.jsx"; import Store from "./Store.jsx";',
+    app: 'export default function App(){return <Store><Routes><Route path="/" element={<Home/>}/><Route path="/events" element={<Events/>}/></Routes></Store>}',
+  });
+  const provider = 'import {createContext} from "react"; const C = createContext(null); export default function Store({children}) { return <C.Provider value={1}>{children}</C.Provider> }';
+  const client = 'export function load(q){return fetch(`/api/items?q=${q}`)} export function save(body){return fetch("/api/orders",{method:"POST",body})}';
+  files.push({ path: "frontend/src/Home.jsx", content: 'import {Link} from "react-router-dom"; import {load} from "./client.js"; export default function Home(){return <main>Home<Link to="/events">Events</Link></main>}' },
+    { path: "frontend/src/Events.jsx", content: "export default function Events(){return <main>Events</main>}" },
+    { path: "frontend/src/Store.jsx", content: provider },
+    { path: "frontend/src/client.js", content: client });
+  const pages = () => findRequestedPageCompletionIssues(files, ["Home", "Events"], entry, { requirePageEvidence: true });
+  const facts = () => collectFrontendRequestFacts(files, entry);
+  assert.deepEqual(pages(), []);
+  assert.equal(facts().complete, true);
+  assert.deepEqual(facts().requests.map(({ method, path }) => [method, path]), [["GET", "/api/items"], ["POST", "/api/orders"]]);
+  for (const extra of ["fetch(url)", "window.fetch('/api/x')", "fetch('/api/x',{method:verb})", "const alias = fetch", "client.post('/api/extra')", "function shadow(fetch){return fetch('/api/extra')}", "fetch(`/api/${id}`)", "import x from 'axios'"]) {
+    files.at(-1).content = client + "; " + extra;
+    assert.equal(facts().complete, false, extra);
+  }
+  files.at(-1).content = client;
+  for (const bad of [provider.replace("{children}</", "{false && children}</"), provider.replace("createContext(null)", "unknown()"), provider.replace("return <C.", "const C = fake; return <C.")]) {
+    files.at(-2).content = bad;
+    assert.equal(pages()[0].code, "REQUESTED_PAGE_EVIDENCE_INCONCLUSIVE");
+  }
+});

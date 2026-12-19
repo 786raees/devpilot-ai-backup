@@ -8822,3 +8822,16 @@ test("backend packages can seed sample data without relaxing dependency or comma
     assert.ok(!JSON.stringify(result.packageDiagnostics).includes(command));
   }
 });
+
+test("split a context module and a full batch of React consumers without changing file order", () => {
+  const paths = ["context/StoreContext.jsx", "components/Shell.jsx", "components/ProductCard.jsx", "components/CommercePanel.jsx"];
+  const files = paths.map((path, index) => ({
+    path: "frontend/src/" + path,
+    dependencies: index ? ["frontend/src/context/StoreContext.jsx"] : [],
+    language: "jsx",
+  }));
+  const batches = planStagedFileBatches(files, 4);
+  assert.deepEqual(batches.map((batch) => batch.length), [2, 2]);
+  assert.deepEqual(batches.flat(), files);
+  assert.deepEqual(planStagedFileBatches(files, 2), batches);
+});

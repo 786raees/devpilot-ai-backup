@@ -1051,3 +1051,19 @@ test("optional MongoDB helpers must guard and connect with the same URI", () => 
   assert.equal(check(source.replace("if (!uri) return null;", "")), false);
   assert.equal(check(source.replace("MONGODB_URI.trim", "OTHER.trim")), false);
 });
+
+test("recognizes registered Mongoose schemas separately from verified contract fields", () => {
+  const generationPlan = buildGenerationPlan({
+    project: { prompt: "Build a portfolio with MongoDB data persistence." },
+    requirements: { projectType: "Portfolio", targetAudience: "Clients", pages: ["Home"], features: [], devices: ["Desktop"] },
+  });
+  const source = 'import mongo from "mongoose"; export const schema = new mongo.Schema({title:String}); export const Post = mongo.models.Post || mongo.model("Post", schema);';
+  const check = (content) => evaluateBackendCapabilityEvidence({
+    generationPlan, files: [{ path: "backend/src/server.js", content }], backendEntrypoint: "backend/src/server.js",
+  }).valid;
+  assert.equal(check(source), true);
+  for (const invalid of ["other.Schema", "mongo.Fake"]) assert.equal(check(source.replace("mongo.Schema", invalid)), false);
+  assert.equal(check(source.replace(", schema)", ", missing)")), false);
+  assert.equal(check(source.replace("mongo.models.Post", "mongo.models.User")), false);
+  assert.equal(check(source.replace("title:String", "")), false);
+});

@@ -1560,7 +1560,15 @@ function planStagedFileBatches(orderedFiles, batchSize = DEFAULT_STAGED_BATCH_SI
       return Array.from({ length: calculateStagedBatchCount(orderedFiles.length, batchSize) }, (_, index) =>
         orderedFiles.slice(index * batchSize, (index + 1) * batchSize));
     }
-    batches.push(batch);
+    // Several full React modules in one response can exceed the per-call
+    // deadline. Split after scheduling so dependency order stays unchanged.
+    if (batch.some((file) => /\/(?:context|store|state)\//i.test(file.path))
+      && batch.filter((file) => /\.[jt]sx$/i.test(file.path)).length >= 4) {
+      const middle = Math.ceil(batch.length / 2);
+      batches.push(batch.slice(0, middle), batch.slice(middle));
+    } else {
+      batches.push(batch);
+    }
   }
   return batches;
 }
@@ -5136,7 +5144,10 @@ function makeStagedFilePayload(providerPayload, manifest, requestedFiles, comple
   const outputContract = `For this Stage B response only, return exactly one JSON object: {"files":[{"path":"exact/requested/path","language":"expected-language","content":"complete file source"}]}. Return exactly these requested paths, in this order: ${JSON.stringify(requestedFiles.map(({ path, language }) => ({ path, language })))}. Do not include other files, project metadata, markdown fences, patches, or explanations. Each file must be complete, non-empty, valid source and fit within ${limits.maxFileBytes} UTF-8 bytes. Preserve the project contract, requirements, package configuration, imports, routes, and asset rules from the shared manifest.${scopeContract}${designImplementationContract}${functionalImplementationContract}${frontendContextContract}${sourceSyntaxContract} ${backendScope ? "" : `${STAGE_B_ASSET_IMPLEMENTATION_CONTRACT} ${STAGE_B_COMPONENT_CSS_CONTRACT}`} For package.json files, the declared runtime dependencies must match the manifest exactly; safe devDependencies or peerDependencies needed by the project are allowed and remain subject to the canonical package safety validator.${declaredIdentityContract} ${backendScope ? "" : "For every requested asset listed in requestedAssets, render it using its exact trustedReference URL in the assigned file; reference IDs and image inputs alone do not render the asset."} ${showcaseContract} ${recovery ? "Targeted recovery: write only this one smaller, concise file, preserve its required behavior and exports, and stay comfortably below the output limit." : ""}`;
   const messages = stagedSystemMessage(
     backendScope ? buildBackendStageMessages(stageBProviderPayload.messages, generationContext) : stageBProviderPayload.messages,
-    outputContract + (requestedFiles.some((file) => file.path.endsWith(".css"))
+    outputContract + (backendScope
+      ? " Use top-level Express app and router declarations, literal route paths and explicit mongoose.Schema registrations for authorized endpoints and models."
+      : " Use flat React Router routes with literal paths and directly imported page elements. Keep context providers outside Routes and forward children directly. For agreed APIs, use direct fetch calls in shared JS modules with literal paths and HTTP methods. Put dynamic search parameters after the query separator.")
+    + (requestedFiles.some((file) => file.path.endsWith(".css"))
       ? " Keep stylesheet batches concise. Aim for 3500 CSS tokens using grouped selectors, shared layout utilities and variables. Avoid repeated declarations and long comments. Preserve responsive behavior and all required styles. Keep any requested README short."
       : ""),
   );

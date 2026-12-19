@@ -1626,6 +1626,35 @@ function jsxContainsComposition(expression) {
   return found;
 }
 
+// Only follow children through a local, unconditional React context provider.
+// A component name or a Provider suffix alone is not evidence of rendering.
+function forwardsContextChildren(resolution) {
+  if (resolution.status !== "resolved") return false;
+  const { node, analysis } = resolution;
+  const props = node.params?.[0];
+  if (props?.type !== "ObjectPattern" || props.properties.length !== 1
+    || !props.properties[0].shorthand || props.properties[0].value?.name !== "children") return false;
+  const returned = supportedComponentReturn(node);
+  const jsx = returned.expression;
+  const tag = jsx?.openingElement?.name;
+  if (returned.status !== "resolved" || tag?.type !== "JSXMemberExpression"
+    || tag.property.name !== "Provider" || tag.object.type !== "JSXIdentifier") return false;
+  const children = jsx.children.filter((child) => child.type !== "JSXText" || child.value.trim());
+  if (children.length !== 1 || children[0].expression?.type !== "Identifier"
+    || children[0].expression.name !== "children") return false;
+  const name = tag.object.name;
+  if (functionScopeBindsName(node, name) || bindingIsMutated(analysis.ast, name) || bindingIsMutated(node, "children")) return false;
+  return analysis.ast.program.body.some((statement) => {
+    const declaration = statement.type === "ExportNamedDeclaration" ? statement.declaration : statement;
+    return declaration?.type === "VariableDeclaration" && declaration.kind === "const"
+      && declaration.declarations.some(({ id, init }) => {
+        if (id.name !== name || init?.type !== "CallExpression" || init.callee.type !== "Identifier") return false;
+        const binding = analysis.imports.get(init.callee.name);
+        return binding?.source === "react" && binding.importedName === "createContext";
+      });
+  });
+}
+
 function inspectReturnedJsx(expression, ownerAnalysis, analyses, evidence = null, ownerComponentName = null) {
   const routes = [];
   const renderedComponents = new Set();
@@ -1693,6 +1722,12 @@ function inspectReturnedJsx(expression, ownerAnalysis, analyses, evidence = null
       return;
     }
     if (/^[A-Z]/.test(name)) {
+      const wrapper = componentResolution(ownerAnalysis, name, analyses);
+      if (node.children.length && forwardsContextChildren(wrapper)) {
+        recordRenderedComponent(evidence, wrapper, name);
+        for (const child of node.children) visit(child, state);
+        return;
+      }
       renderedComponents.add(name);
       if ((node.children || []).some((child) => containsUnsupportedRouteSyntax(child) || jsxContainsComposition(child))) {
         addRenderedCompositionAmbiguity(evidence, "UNSUPPORTED_COMPONENT_CHILD_COMPOSITION", ownerAnalysis.path, name, "Component children contain unsupported nested composition.");
@@ -2647,6 +2682,53 @@ function isClientOnlyRouteTree(sourceFiles, composition) {
   return modules.size > 0;
 }
 
+// A shared API module may sit behind context or hook calls. For route
+// compatibility only, inventory every direct fetch in the source tree. This
+// over-approximates calls and does not establish that a feature is reachable.
+function staticModuleRequests(files, composition, state) {
+  if (!composition.routes.some((route) => route.status === "implemented")
+    || composition.evidence.ambiguities.some(({ code }) =>
+      !["UNSUPPORTED_NATIVE_ELEMENT_CHILD", "COMPONENT_RESOLUTION_INCONCLUSIVE"].includes(code))) return false;
+  const { byPath, reached, unresolved } = findReachableFrontendFiles(files);
+  if (unresolved.length) return false;
+  const calls = [];
+  for (const [filePath, source] of byPath) {
+    if (!/^frontend\/.*\.[cm]?[jt]sx?$/i.test(filePath)) continue;
+    if (/\b(?:axios|XMLHttpRequest|WebSocket|EventSource|sendBeacon|require|eval)\b|\bimport\s*\(|\b(?:action|formAction)\s*=/i.test(source)) return false;
+    const analysis = frontendComponentAnalysis(filePath, source, byPath);
+    if (!analysis || !requestBindingIsSafe(analysis, null, null, "fetch")) return false;
+    for (const node of analysis.ast.program.body) {
+      const specifier = node.source?.value;
+      if (filePath === "frontend/vite.config.js" && !reached.has(filePath) && ["vite", "@vitejs/plugin-react"].includes(specifier)) continue;
+      if (specifier && !resolveImportPath(filePath, specifier, byPath)
+        && !["react", "react-dom/client", "react-router-dom", "lucide-react"].includes(specifier)) return false;
+    }
+    let references = 0;
+    let unsupported = false;
+    const start = calls.length;
+    walkFrontendAst(analysis.ast, (node) => {
+      const kind = requestLikeCall(node, analysis);
+      if (kind && kind !== "fetch") unsupported = true;
+      if (node.type === "Identifier" && node.name === "fetch") references++;
+      if (node.type !== "CallExpression" || node.callee.type !== "Identifier" || node.callee.name !== "fetch") return;
+      const url = node.arguments[0];
+      // Substitution is safe only after the query separator.
+      const prefix = url?.type === "TemplateLiteral" ? url.quasis[0].value.cooked : null;
+      const path = url?.type === "StringLiteral" ? url.value.split("?")[0]
+        : prefix?.includes("?") ? prefix.split("?")[0] : null;
+      const method = fetchMethod(node.arguments);
+      if (!path || !/^\/api(?:\/[a-zA-Z0-9_-]+)+$/.test(path) || method.status !== "resolved"
+        || !reached.has(filePath) || !/\.[cm]?[jt]s$/.test(filePath)) return;
+      calls.push({ node, analysis, method: method.method, path });
+    });
+    if (unsupported || references !== calls.length - start || references !== (source.match(/\bfetch\b/g) || []).length) return false;
+  }
+  for (const { node, analysis, method, path } of calls) {
+    addFrontendRequest(state, node, { analysis }, { type: "module" }, method, path, "fetch");
+  }
+  return calls.length > 0;
+}
+
 function collectFrontendRequestFacts(sourceFiles, frontendEntrypoint) {
   const composition = analyzeRenderedFrontendComposition(sourceFiles, frontendEntrypoint);
   const state = {
@@ -2667,9 +2749,9 @@ function collectFrontendRequestFacts(sourceFiles, frontendEntrypoint) {
     const returned = supportedComponentReturn(target.node);
     if (returned.status === "resolved") inspectRenderedJsxRequests(returned.expression, target, state);
   }
-  const clientOnly = !state.requests.length && !state.ambiguities.length && composition.evidence.ambiguities.length > 0
-    && isClientOnlyRouteTree(sourceFiles, composition);
-  for (const ambiguity of clientOnly ? [] : composition.evidence.ambiguities) {
+  const requestsAccountedFor = !state.requests.length && !state.ambiguities.length && composition.evidence.ambiguities.length > 0
+    && (isClientOnlyRouteTree(sourceFiles, composition) || staticModuleRequests(sourceFiles, composition, state));
+  for (const ambiguity of requestsAccountedFor ? [] : composition.evidence.ambiguities) {
     addFrontendRequestAmbiguity(state, {
       code: ambiguity.code,
       filePath: ambiguity.filePath,
@@ -2685,7 +2767,7 @@ function collectFrontendRequestFacts(sourceFiles, frontendEntrypoint) {
     frontendEntrypoint: composition.evidence.frontendEntrypoint,
     requests: state.requests,
     ambiguities: state.ambiguities,
-    complete: (clientOnly || !composition.ambiguous) && state.ambiguities.length === 0,
+    complete: (requestsAccountedFor || !composition.ambiguous) && state.ambiguities.length === 0,
   };
 }
 

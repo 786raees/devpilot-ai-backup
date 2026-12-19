@@ -1401,7 +1401,34 @@ function connectsWithGuardedUri(ast, mongooseAliases) {
   });
 }
 
+// Capability evidence only. A schema does not verify individual contract fields.
+function hasSchemaModel(ast, aliases) {
+  const schemas = new Map();
+  for (const statement of topLevelNodes(ast)) {
+    const declaration = statement.type === "ExportNamedDeclaration" ? statement.declaration : statement;
+    if (declaration?.type !== "VariableDeclaration" || declaration.kind !== "const") continue;
+    for (const { id, init } of declaration.declarations) {
+      if (id.type !== "Identifier") continue;
+      if (init?.type === "NewExpression" && memberName(init.callee) === "Schema"
+        && aliases.has(init.callee.object?.name) && init.arguments[0]?.type === "ObjectExpression"
+        && init.arguments[0].properties.some((field) => field.type === "ObjectProperty" && !field.computed)) {
+        schemas.set(id.name, init.callee.object.name);
+      }
+      const cached = init?.type === "LogicalExpression" && init.operator === "||";
+      const call = cached ? init.right : init;
+      if (call?.type !== "CallExpression" || memberName(call.callee) !== "model") continue;
+      const owner = call.callee.object?.name;
+      const name = staticString(call.arguments[0]);
+      if (!name || !aliases.has(owner) || schemas.get(call.arguments[1]?.name) !== owner) continue;
+      if (!cached || (memberName(init.left) === name && memberName(init.left.object) === "models"
+        && init.left.object.object?.name === owner)) return true;
+    }
+  }
+  return false;
+}
+
 function sourceFacts(files) {
+  let schemaModel = false;
   const routeFacts = [];
   const routeCandidates = [];
   const modelNames = new Set();
@@ -1416,6 +1443,7 @@ function sourceFacts(files) {
     const requireBindingSafe = !hasUnsafeBinding(ast, "require");
     const processBindingSafe = !hasUnsafeBinding(ast, "process");
     const mongooseAliases = collectMongooseAliases(ast, requireBindingSafe);
+    schemaModel ||= hasSchemaModel(ast, mongooseAliases);
     const expressAppBindings = collectExpressAppBindings(ast, requireBindingSafe);
     let connects = false;
     walkAst(ast, (node) => {
@@ -1454,7 +1482,7 @@ function sourceFacts(files) {
     });
   }
   if (!appMiddlewareUnverified) routeFacts.push(...routeCandidates);
-  return { routeFacts, modelNames, environmentNames, hasDatabaseConnection, hasGuardedMongoConnection };
+  return { routeFacts, modelNames, schemaModel, environmentNames, hasDatabaseConnection, hasGuardedMongoConnection };
 }
 
 function normalizedCapabilityId(value) {
@@ -1487,7 +1515,7 @@ function capabilityEvidence(capability, contract, source) {
     ...serverEnvironment.map((entry) => entry?.name),
   ].filter((name) => typeof name === "string").join(" ").toLowerCase();
   const hasEndpoint = endpoints.length > 0 || meaningfulRoutes.length > 0;
-  const hasModel = models.length > 0 || source?.modelNames?.size > 0;
+  const hasModel = models.length > 0 || source?.modelNames?.size > 0 || source?.schemaModel === true;
   const hasServerEnvironment = Boolean(environmentNames);
 
   switch (id) {
