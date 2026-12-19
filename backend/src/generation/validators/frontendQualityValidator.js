@@ -1483,6 +1483,35 @@ function routeElementChildResolutions(children, ownerAnalysis, analyses, seen, e
   return results;
 }
 
+// Resolve the base URL of a page with query-driven subviews. Both get()
+// and has() are falsy when the requested URL has no query string.
+function basePageReturn(resolved) {
+  const { node, analysis } = resolved;
+  const direct = supportedComponentReturn(node);
+  if (direct.status === "resolved" || node.body?.type !== "BlockStatement") return direct;
+  const statements = node.body.body;
+  const index = statements.findIndex((item) => item.type === "IfStatement");
+  const guard = statements[index];
+  if (!guard || guard.alternate || guard.consequent.type !== "ReturnStatement"
+    || guard.consequent.argument?.type !== "JSXElement") return direct;
+  const declaration = statements.slice(0, index).flatMap((item) =>
+    item.type === "VariableDeclaration" && item.kind === "const" ? item.declarations : []
+  ).find(({ id, init }) => id.type === "ArrayPattern" && id.elements[0]?.type === "Identifier"
+    && init?.type === "CallExpression" && !init.arguments.length && init.callee.type === "Identifier"
+    && hasSupportedReactRouterBinding(analysis, init.callee.name, "useSearchParams")
+    && !functionScopeBindsName(node, init.callee.name));
+  if (!declaration || !statements.slice(0, index).every((item) => item.type === "VariableDeclaration")) return direct;
+  const name = declaration.id.elements[0].name;
+  const absent = (test) => test.type === "LogicalExpression" && test.operator === "||"
+    ? absent(test.left) && absent(test.right)
+    : test.type === "CallExpression" && test.callee.type === "MemberExpression"
+      && !test.callee.computed && test.callee.object.name === name
+      && ["has", "get"].includes(test.callee.property.name) && test.arguments.length === 1
+      && test.arguments[0].type === "StringLiteral";
+  if (!absent(guard.test) || bindingIsMutated(node, name)) return direct;
+  return supportedComponentReturn({ ...node, body: { ...node.body, body: statements.filter((item) => item !== guard) } });
+}
+
 function routeElementResolution(expression, ownerAnalysis, analyses, seen = new Set(), evidence = null) {
   if (!expression || expression.type === "NullLiteral"
     || (expression.type === "BooleanLiteral" && expression.value === false)) {
@@ -1510,6 +1539,12 @@ function routeElementResolution(expression, ownerAnalysis, analyses, seen = new 
     return { status: "inconclusive" };
   }
   if (/^[a-z]/.test(elementName)) {
+    const slot = expression.children.filter((item) => item.type !== "JSXText" || item.value.trim());
+    if (elementName === "div" && slot.length === 1 && slot[0].type === "JSXElement"
+      && expression.openingElement.attributes.every((attr) => attr.name?.name === "className" && attr.value?.type === "StringLiteral")
+      && /^[A-Z]/.test(jsxIdentifierName(slot[0].openingElement.name) || "")) {
+      return routeElementResolution(slot[0], ownerAnalysis, analyses, seen, evidence);
+    }
     const childResults = routeElementChildResolutions(
       expression.children,
       ownerAnalysis,
@@ -1558,7 +1593,7 @@ function routeElementResolution(expression, ownerAnalysis, analyses, seen = new 
     addRenderedCompositionAmbiguity(evidence, "COMPONENT_CYCLE_UNSUPPORTED", resolved.analysis.path, elementName, "Rendered component cycle could not be resolved safely.");
     return { status: "inconclusive" };
   }
-  const returned = supportedComponentReturn(resolved.node);
+  const returned = basePageReturn(resolved);
   if (returned.status !== "resolved") {
     addRenderedCompositionAmbiguity(evidence, "COMPONENT_RETURN_UNSUPPORTED", resolved.analysis.path, elementName, "Component does not have one supported direct JSX return.");
     return { status: "inconclusive" };
@@ -1628,6 +1663,21 @@ function jsxContainsComposition(expression) {
 
 // Only follow children through a local, unconditional React context provider.
 // A component name or a Provider suffix alone is not evidence of rendering.
+// A direct slot in a returned fragment always renders. Traverse the shell
+// separately so sibling components still participate in route analysis.
+function forwardsFragmentChildren(resolution) {
+  if (resolution.status !== "resolved") return false;
+  const { node } = resolution;
+  const props = node.params?.[0];
+  if (props?.type !== "ObjectPattern" || props.properties.length !== 1
+    || !props.properties[0].shorthand || props.properties[0].value?.name !== "children"
+    || bindingIsMutated(node, "children")) return false;
+  const returned = supportedComponentReturn(node);
+  return returned.status === "resolved" && returned.expression?.type === "JSXFragment"
+    && returned.expression.children.filter((child) => child.type === "JSXExpressionContainer"
+      && child.expression.type === "Identifier" && child.expression.name === "children").length === 1;
+}
+
 function forwardsContextChildren(resolution) {
   if (resolution.status !== "resolved") return false;
   const { node, analysis } = resolution;
@@ -1729,6 +1779,11 @@ function inspectReturnedJsx(expression, ownerAnalysis, analyses, evidence = null
         return;
       }
       renderedComponents.add(name);
+      if (!state.insideRoutes && node.children.length && forwardsFragmentChildren(wrapper)
+        && !opening.attributes.some((attr) => attr.type === "JSXSpreadAttribute" || attr.name?.name === "children")) {
+        for (const child of node.children) visit(child, state);
+        return;
+      }
       if ((node.children || []).some((child) => containsUnsupportedRouteSyntax(child) || jsxContainsComposition(child))) {
         addRenderedCompositionAmbiguity(evidence, "UNSUPPORTED_COMPONENT_CHILD_COMPOSITION", ownerAnalysis.path, name, "Component children contain unsupported nested composition.");
         ambiguous = true;
@@ -2688,7 +2743,8 @@ function isClientOnlyRouteTree(sourceFiles, composition) {
 function staticModuleRequests(files, composition, state) {
   if (!composition.routes.some((route) => route.status === "implemented")
     || composition.evidence.ambiguities.some(({ code }) =>
-      !["UNSUPPORTED_NATIVE_ELEMENT_CHILD", "COMPONENT_RESOLUTION_INCONCLUSIVE"].includes(code))) return false;
+      !["UNSUPPORTED_NATIVE_ELEMENT_CHILD", "COMPONENT_RESOLUTION_INCONCLUSIVE",
+        "UNSUPPORTED_ROUTE_COMPOSITION", "COMPONENT_RETURN_UNSUPPORTED"].includes(code))) return false;
   const { byPath, reached, unresolved } = findReachableFrontendFiles(files);
   if (unresolved.length) return false;
   const calls = [];

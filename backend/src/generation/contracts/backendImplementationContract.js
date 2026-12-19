@@ -939,6 +939,14 @@ function collectModuleMetadata(filePath, ast, requireBindingSafe) {
         });
         return;
       }
+      const paths = node.arguments[0];
+      if (paths?.type === "ArrayExpression" && paths.elements.length && node.arguments.length >= 2
+        && paths.elements.every((item) => isSupportedRoutePath(staticString(item)))) {
+        for (const item of paths.elements) {
+          routes.push({ ownerBinding, ownerKind, method: httpMethod, path: staticString(item), routeFile: filePath });
+        }
+        return;
+      }
       const routePath = staticString(node.arguments?.[0]);
       if (!isSupportedRoutePath(routePath) || node.arguments.length < 2) {
         ambiguities.push({ filePath, reason: routePath === null ? "dynamic_route_path" : "unsupported_route_path", ownerBinding });
@@ -1010,6 +1018,22 @@ function collectModuleMetadata(filePath, ast, requireBindingSafe) {
     mounts,
     ambiguities,
     listenBindings,
+    // Named Express error handlers and explicit 404 forwarding functions
+    // do not declare router mounts.
+    errorHandlers: new Set(topLevelNodes(ast).flatMap((statement) => {
+      const fn = statement.type === "ExportNamedDeclaration" ? statement.declaration : statement;
+      if (fn?.type !== "FunctionDeclaration" || !fn.id || !fn.params.every((p) => p.type === "Identifier")) return [];
+      const last = fn.body.body.at(-1);
+      const call = last?.expression;
+      const forward404 = fn.params.length === 3 && fn.body.body.length === 1
+        && call?.type === "CallExpression" && call.callee.name === fn.params[2].name
+        && call.arguments[0]?.type === "NewExpression" && call.arguments[0].arguments[0]?.value === 404;
+      const response = last?.argument?.callee?.object;
+      const sendsError = fn.params.length === 4 && last?.type === "ReturnStatement"
+        && memberName(last.argument?.callee) === "json" && response?.type === "CallExpression"
+        && memberName(response.callee) === "status" && response.callee.object.name === fn.params[2].name;
+      return forward404 || sendsError ? [fn.id.name] : [];
+    })),
     requireBindingSafe,
   };
 }
@@ -1110,6 +1134,7 @@ function collectBackendRouteFacts({ files = [], backendEntrypoint = null } = {})
     if (metadata.appBindings.has(bindingName)) return { status: "resolved", kind: "app", filePath, bindingName };
     if (metadata.routerBindings.has(bindingName)) return { status: "resolved", kind: "router", filePath, bindingName };
 
+    if (metadata.errorHandlers.has(bindingName)) return { status: "resolved", kind: "error-handler", filePath, bindingName };
     const references = metadata.imports.get(bindingName) || [];
     if (references.length !== 1) {
       return {
@@ -1226,6 +1251,7 @@ function collectBackendRouteFacts({ files = [], backendEntrypoint = null } = {})
 
     for (const mount of metadata.mounts.filter((item) => item.ownerBinding === identity.bindingName)) {
       const target = resolveMountTarget(identity.filePath, mount.target);
+      if (target.status === "resolved" && target.kind === "error-handler") continue;
       if (target.status !== "resolved" || target.kind !== "router") {
         addAmbiguity({
           filePath: target.filePath || mount.filePath,
@@ -1403,9 +1429,24 @@ function connectsWithGuardedUri(ast, mongooseAliases) {
 
 // Capability evidence only. A schema does not verify individual contract fields.
 function hasSchemaModel(ast, aliases) {
+  const statements = topLevelNodes(ast).map((item) => item.type === "ExportNamedDeclaration" ? item.declaration : item);
+  if (containsSchemaModel(statements, aliases)) return true;
+  // Recognize a schema factory only when invoked at module initialization.
+  return statements.some((fn) => {
+    if (fn?.type !== "FunctionDeclaration" || !fn.id || fn.params.length || fn.async || fn.generator) return false;
+    const body = fn.body.body;
+    if (body.at(-1)?.type !== "ReturnStatement" || !body.slice(0, -1).every((item) => item.type === "VariableDeclaration")) return false;
+    const invoked = statements.some((item) => item?.type === "VariableDeclaration" && item.kind === "const" && item.declarations.some(({ init }) =>
+      init?.type === "CallExpression" && init.callee.name === fn.id.name && !init.arguments.length));
+    return invoked && containsSchemaModel(body, aliases);
+  });
+}
+
+function containsSchemaModel(statements, aliases) {
   const schemas = new Map();
-  for (const statement of topLevelNodes(ast)) {
-    const declaration = statement.type === "ExportNamedDeclaration" ? statement.declaration : statement;
+  for (const statement of statements) {
+    if (statement?.type === "ReturnStatement" && isSchemaModelCall(statement.argument, aliases, schemas)) return true;
+    const declaration = statement;
     if (declaration?.type !== "VariableDeclaration" || declaration.kind !== "const") continue;
     for (const { id, init } of declaration.declarations) {
       if (id.type !== "Identifier") continue;
@@ -1414,16 +1455,21 @@ function hasSchemaModel(ast, aliases) {
         && init.arguments[0].properties.some((field) => field.type === "ObjectProperty" && !field.computed)) {
         schemas.set(id.name, init.callee.object.name);
       }
-      const cached = init?.type === "LogicalExpression" && init.operator === "||";
-      const call = cached ? init.right : init;
-      if (call?.type !== "CallExpression" || memberName(call.callee) !== "model") continue;
-      const owner = call.callee.object?.name;
-      const name = staticString(call.arguments[0]);
-      if (!name || !aliases.has(owner) || schemas.get(call.arguments[1]?.name) !== owner) continue;
-      if (!cached || (memberName(init.left) === name && memberName(init.left.object) === "models"
-        && init.left.object.object?.name === owner)) return true;
+      if (isSchemaModelCall(init, aliases, schemas)) return true;
     }
   }
+  return false;
+}
+
+function isSchemaModelCall(init, aliases, schemas) {
+  const cached = init?.type === "LogicalExpression" && init.operator === "||";
+  const call = cached ? init.right : init;
+  if (call?.type !== "CallExpression" || memberName(call.callee) !== "model") return false;
+  const owner = call.callee.object?.name;
+  const name = staticString(call.arguments[0]);
+  if (!name || !aliases.has(owner) || schemas.get(call.arguments[1]?.name) !== owner) return false;
+  if (!cached || (memberName(init.left) === name && memberName(init.left.object) === "models"
+    && init.left.object.object?.name === owner)) return true;
   return false;
 }
 

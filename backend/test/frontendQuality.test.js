@@ -1334,3 +1334,23 @@ test("context forwarding and shared API calls require concrete render and transp
     assert.equal(pages()[0].code, "REQUESTED_PAGE_EVIDENCE_INCONCLUSIVE");
   }
 });
+
+test("fragment shells preserve distinct page imports through query-driven views and static containers", () => {
+  const { findRequestedPageCompletionIssues } = require("../src/generation/validators/frontendQualityValidator");
+  const files = frontendFiles({
+    main: 'import { createRoot } from "react-dom/client"; import App from "./App.jsx"; createRoot(root).render(<App />);',
+    appImports: 'import { Routes, Route } from "react-router-dom"; import Home from "./Home.jsx"; import About from "./About.jsx"; import Shell from "./Shell.jsx";',
+    app: 'export default function App(){return <Shell><main><Routes><Route path="/" element={<div className="page"><Home/></div>}/><Route path="/about" element={<About/>}/><Route path="*" element={<p>Missing</p>}/></Routes></main></Shell>}',
+  });
+  const home = 'import {useSearchParams} from "react-router-dom"; export default function Home(){ const [p]=useSearchParams(); if(p.get("view") || p.has("q")) return <aside>Shop</aside>; return <main>Home</main> }';
+  const shell = 'export default function Shell({children}){return <><header>Store</header>{children}</>}';
+  files.push({ path: "frontend/src/About.jsx", content: "export default function About(){return <main>About</main>}" },
+    { path: "frontend/src/Home.jsx", content: home }, { path: "frontend/src/Shell.jsx", content: shell });
+  const issues = () => findRequestedPageCompletionIssues(files, ["Home", "About"], "frontend/src/main.jsx", { requirePageEvidence: true });
+  assert.deepEqual(issues(), []);
+  files.at(-1).content = shell.replace("{children}</", "{false && children}</");
+  assert.equal(issues()[0].code, "REQUESTED_PAGE_EVIDENCE_INCONCLUSIVE");
+  files.at(-1).content = shell;
+  files.at(-2).content = home.replace('p.get("view")', "true");
+  assert.equal(issues()[0].code, "REQUESTED_PAGE_EVIDENCE_INCONCLUSIVE");
+});

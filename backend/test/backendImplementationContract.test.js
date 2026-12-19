@@ -1067,3 +1067,30 @@ test("recognizes registered Mongoose schemas separately from verified contract f
   assert.equal(check(source.replace("mongo.models.Post", "mongo.models.User")), false);
   assert.equal(check(source.replace("title:String", "")), false);
 });
+
+test("static Express path arrays and terminal error handlers preserve route evidence", () => {
+  const backendEntrypoint = "backend/src/server.js";
+  const source = 'import express from "express"; import { missing, errors } from "./errors.js"; const app=express(); app.get(["/about","/faq"],(req,res)=>res.send("Store")); app.use(missing); app.use(errors); app.listen(5000);';
+  const files = [{ path: backendEntrypoint, content: source }, { path: "backend/src/errors.js", content: 'export function missing(req,res,next){next(new HttpError(404))} export function errors(err,req,res,next){return res.status(500).json({message:"Failed"})}' }];
+  const facts = () => collectBackendRouteFacts({ files, backendEntrypoint });
+  assert.deepEqual(facts().ambiguities, []);
+  assert.deepEqual(facts().routes.map((route) => route.path).sort(), ["/about", "/faq"]);
+  files[0].content = source.replace('"/faq"', "unknownPath");
+  assert.ok(facts().ambiguities.length);
+  files[0].content = source;
+  files[1].content = files[1].content.replace("next(new HttpError(404))", "unknown(req,res,next)");
+  assert.ok(facts().ambiguities.length);
+});
+
+test("only invoked schema factories establish persistence", () => {
+  const generationPlan = buildGenerationPlan({
+    project: { prompt: "Build a portfolio with MongoDB data persistence." },
+    requirements: { projectType: "Portfolio", targetAudience: "Clients", pages: ["Home"], features: [], devices: ["Desktop"] },
+    showcaseMode: true,
+  });
+  const path = "backend/src/server.js";
+  const source = 'import mongoose from "mongoose"; function productModel(){const schema = new mongoose.Schema({name:String});return mongoose.models.Product || mongoose.model("Product",schema)}';
+  const check = (content) => evaluateBackendCapabilityEvidence({ generationPlan, files: [{ path, content }], backendEntrypoint: path }).valid;
+  assert.equal(check(source), false);
+  assert.equal(check(source + " export const Product = productModel();"), true);
+});
